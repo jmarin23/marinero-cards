@@ -208,10 +208,10 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
         <div className="card !p-3"><div className="text-[0.6875rem] uppercase tracking-wide text-white/50">A costo</div><div className="font-bold text-amber-400">{mxn(tot.costoDisp)}</div></div>
         <div className="card !p-3"><div className="text-[0.6875rem] uppercase tracking-wide text-white/50">A reventa</div><div className="font-bold text-amber-400">{mxn(tot.reventaDisp)}</div></div>
       </div>}
-      {!soloLote && <p className="text-xs text-white/40">{vistas.length} lotes · toca uno para ver sus productos</p>}
+      {!soloLote && <p className="text-xs text-white/40">{vistas.length} lotes · toca uno para ver sus productos (clic derecho para abrirlo en pestaña nueva)</p>}
       {vistas.map((x) => (
         <div key={x.id} className="card space-y-3 active:bg-transparent">
-          <button onClick={() => onVerLote(x.id)} className="block w-full space-y-3 text-left">
+          <a href={`/inventario?lote=${x.id}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return; e.preventDefault(); onVerLote(x.id); }} className="block w-full space-y-3 text-left">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
                 <div className="truncate font-semibold">{x.nombre}</div>
@@ -231,7 +231,7 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
               <Dato l="Piezas vendidas" v={x.vendidas.toLocaleString("es-MX")} />
             </div>
             {x.sinPrecio > 0 && <div className="text-xs text-amber-300/80">{x.sinPrecio} producto{x.sinPrecio === 1 ? "" : "s"} sin precio de reventa (se cuenta a costo)</div>}
-          </button>
+          </a>
           {soloLote && <PagoLote idLote={x.id} costoLote={x.costoLote} prodIds={datos.prods.filter((p) => p.id_lote === x.id).map((p) => p.id_producto)} />}
           {soloLote && <FotoLote idLote={x.id} />}
           {editando === x.id ? (

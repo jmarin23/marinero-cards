@@ -5,6 +5,7 @@ import { mxn } from "@/lib/format";
 import { useRefrescar } from "@/lib/useRefrescar";
 import FotoLote from "@/components/FotoLote";
 import PagoLote from "@/components/PagoLote";
+import { desgloseLote } from "@/lib/traza";
 
 const n = (x) => Number(x || 0);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -30,11 +31,17 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
   const [aviso, setAviso] = useState("");
 
   const cargar = async () => {
-    const [p, l] = await Promise.all([
+    const [p, l, lc, po] = await Promise.all([
       sb.from("v_productos").select("id_producto,id_lote,categoria,cantidad,inventario,vendidas,costo_total,costo_inventario,costo_unitario,reventa,venta_total").range(0, 4999),
       sb.from("v_lotes").select("id_lote,nombre,fecha,venta").order("id_lote", { ascending: false }).range(0, 4999),
+      sb.from("lotes").select("id_lote,compra").range(0, 4999), // si aún no existe la columna se ignora
+      sb.from("productos").select("id_producto,precio_origen").range(0, 4999),
     ]);
-    setDatos({ prods: p.data || [], lotes: l.data || [] });
+    setDatos({
+      prods: p.data || [], lotes: l.data || [],
+      compras: lc.error ? {} : Object.fromEntries((lc.data || []).filter((x) => x.compra).map((x) => [x.id_lote, x.compra])),
+      origen: po.error ? {} : Object.fromEntries((po.data || []).filter((x) => x.precio_origen != null).map((x) => [x.id_producto, Number(x.precio_origen)])),
+    });
   };
   useEffect(() => { cargar(); }, [sb]);
   useRefrescar(() => { if (!editando) cargar(); });
@@ -55,6 +62,7 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
         vendidas: reales.reduce((t, p) => t + n(p.vendidas), 0),
         costoLote, vendido, costoDisp: reales.reduce((t, p) => t + n(p.costo_inventario), 0),
         reventaDisp, sinPrecio, ganEstimada: vendido + reventaDisp - costoLote,
+        desg: desgloseLote(ps, datos.compras?.[l.id_lote], datos.origen || {}),
       };
     });
   }, [datos]);
@@ -229,9 +237,12 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
               <Dato l="Disponible a reventa" v={mxn(x.reventaDisp)} />
               <Dato l="Ganancia si vendes todo" v={`${mxn(x.ganEstimada)}${x.costoLote > 0 ? ` · ${x.ganEstimada >= 0 ? "+" : ""}${Math.round((x.ganEstimada / x.costoLote) * 100)}%` : ""}`} cls={x.ganEstimada >= 0 ? "text-emerald-400" : "text-red-400"} />
               <Dato l="Piezas vendidas" v={x.vendidas.toLocaleString("es-MX")} />
+              <Dato l="Aduana (la pagas tú)" v={montoAduana(x.desg)} />
+              <Dato l="Cruce USA–México (lo pagas tú)" v={montoCruce(x.desg)} />
             </div>
             {x.sinPrecio > 0 && <div className="text-xs text-amber-300/80">{x.sinPrecio} producto{x.sinPrecio === 1 ? "" : "s"} sin precio de reventa (se cuenta a costo)</div>}
           </a>
+          {soloLote && <DesgloseCosto x={x} />}
           {soloLote && <PagoLote idLote={x.id} costoLote={x.costoLote} prodIds={datos.prods.filter((p) => p.id_lote === x.id).map((p) => p.id_producto)} />}
           {soloLote && <FotoLote idLote={x.id} />}
           {editando === x.id ? (
@@ -272,6 +283,44 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
         </div>
       ))}
       {vistas.length === 0 && !soloLote && <p className="text-sm text-white/50">No hay lotes con inventario.</p>}
+    </div>
+  );
+}
+
+
+const montoAduana = (d) => (d.completo ? mxn(d.aduana) : d.hayCompra && d.aduanaPct > 0 ? `${d.aduanaPct}% · falta el monto` : d.hayCompra ? "$0" : "sin registrar");
+const montoCruce = (d) => (d.completo || d.hayCompra ? mxn(d.cruce || 0) : "sin registrar");
+
+// De dónde sale el costo del lote, línea por línea (misma fórmula que Compra y Socios)
+function DesgloseCosto({ x }) {
+  const d = x.desg;
+  const filas = d.completo
+    ? [["Productos", d.producto], ["Envío", d.envio], ["Tax de USA", d.tax], ["Aduana a México", d.aduana], ["Cruce USA–México", d.cruce], ["Costos extra", d.extra], ["Ajustes a mano", d.ajuste]].filter(([, v]) => Math.abs(v) > 0.5)
+    : [];
+  return (
+    <div className="rounded-md border border-white/10 p-4 text-sm">
+      <div className="mb-2 font-semibold">De dónde sale el costo</div>
+      {d.completo ? (
+        <>
+          <div className="space-y-1">
+            {filas.map(([l, v]) => (
+              <div key={l} className="flex justify-between gap-3">
+                <span className={l.startsWith("Aduana") || l.startsWith("Cruce") ? "text-amber-300" : "text-white/70"}>{l}{l.startsWith("Aduana") || l.startsWith("Cruce") ? " · la pagas tú" : ""}</span>
+                <span className="tabular-nums">{mxn(v)}</span>
+              </div>
+            ))}
+            <div className="flex justify-between gap-3 border-t border-white/10 pt-1 font-semibold"><span>Costo del lote</span><span className="tabular-nums">{mxn(d.total)}</span></div>
+          </div>
+          <p className="mt-2 text-xs text-white/50">A los socios solo se les regresa producto + envío + tax. La aduana y el cruce los pagas tú en efectivo y no cuentan como "por pagar".</p>
+        </>
+      ) : (
+        <div className="space-y-1 text-white/70">
+          <p>Este lote no tiene el desglose completo guardado, por eso no se puede separar la aduana del resto del costo.</p>
+          {d.hayCompra && <p>Lo que sí tiene la compra: cruce {mxn(d.cruce || 0)}{d.aduanaPct > 0 ? `, aduana de ${d.aduanaPct}% (sobre producto + envío)` : ""}.</p>}
+          <p>Costo del lote: <b className="text-white">{mxn(d.total)}</b>.</p>
+          <a className="font-medium text-amber-300 underline" href={`/compras/nueva?lote=${x.id}`}>✎ Editar compra</a> y pon el precio original de cada producto, la aduana y el cruce para que aparezca aquí.
+        </div>
+      )}
     </div>
   );
 }

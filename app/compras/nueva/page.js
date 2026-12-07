@@ -31,6 +31,8 @@ export default function NuevaCompra() {
   const [taxUsa, setTaxUsa] = useState("");
   const [fotosNuevas, setFotosNuevas] = useState([]); // fotos del pedido (solo al crear)
   const [cruce, setCruce] = useState(""); // cruce USA–México (siempre MXN)
+  const [tarjeta, setTarjeta] = useState(""); // con qué tarjeta se pagó (dueño y cuál)
+  const [tarjetaOtra, setTarjetaOtra] = useState("");
   const [lineas, setLineas] = useState([linea()]);
   const [msg, setMsg] = useState(null);
   const [guardando, setGuardando] = useState(false);
@@ -50,6 +52,7 @@ export default function NuevaCompra() {
     setFecha(lo.fecha || (ps || []).find((p) => p.fecha_compra)?.fecha_compra || "");
     setMoneda(mon); setTc(String(tcN)); setImpuesto(String(ad));
     setEnvio(cp?.envio ? String(cp.envio) : ""); setTaxUsa(cp?.taxUsa ? String(cp.taxUsa) : ""); setCruce(cp?.cruce ? String(cp.cruce) : "");
+    setTarjeta(cp?.tarjeta || ""); setTarjetaOtra(cp?.tarjetaOtra || "");
     setSinDatos(!cp);
     setLineas((ps || []).map((p) => {
       const unit = num(p.cantidad) > 0 ? num(p.costo_total) / num(p.cantidad) : 0;
@@ -94,7 +97,7 @@ export default function NuevaCompra() {
 
   const setL = (i, k, v) => setLineas((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
 
-  const datosCompra = () => ({ moneda, tc: num(tc), aduana: num(impuesto), envio: num(envio), taxUsa: num(taxUsa), cruce: num(cruce) });
+  const datosCompra = () => ({ moneda, tc: num(tc), aduana: num(impuesto), envio: num(envio), taxUsa: num(taxUsa), cruce: num(cruce), tarjeta, tarjetaOtra: tarjeta === "OTRAS" ? tarjetaOtra.trim() : "" });
 
   async function guardarEdicion() {
     setMsg(null);
@@ -263,6 +266,21 @@ alter table productos add column if not exists precio_origen numeric;`}</pre>
         <label className="block text-sm text-white/60">Fecha de compra
           <input className="input mt-1" type="date" value={fecha} onChange={(e) => setFecha(e.target.value)} />
         </label>
+      </section>
+
+      <section className="card space-y-3">
+        <h2 className="text-sm text-white/60">Tarjeta con la que se pagó</h2>
+        <div className="grid grid-cols-2 gap-2">
+          {["AMEX WENDY", "AMEX DAVID", "AMEX MONAS", "OTRAS"].map((t) => (
+            <button key={t} onClick={() => setTarjeta(tarjeta === t ? "" : t)}
+              className={`rounded-lg border py-3 text-sm ${tarjeta === t ? "border-amber-500 bg-amber-500/20 text-amber-300" : "border-white/15"}`}>{t}</button>
+          ))}
+        </div>
+        {tarjeta === "OTRAS" && (
+          <label className="text-sm text-white/60">¿Cuál tarjeta?
+            <input className="input mt-1" value={tarjetaOtra} onChange={(e) => setTarjetaOtra(e.target.value)} placeholder="ej. BBVA de Wendy, Efectivo…" />
+          </label>
+        )}
       </section>
 
       <section className="card space-y-3">

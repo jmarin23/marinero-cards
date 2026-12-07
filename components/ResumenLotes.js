@@ -239,6 +239,7 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
               <Dato l="Piezas vendidas" v={x.vendidas.toLocaleString("es-MX")} />
               <Dato l="Aduana (la pagas tú)" v={montoAduana(x.desg)} />
               <Dato l="Cruce USA–México (lo pagas tú)" v={montoCruce(x.desg)} />
+              {x.desg.tarjeta && <Dato l="Pagado con" v={x.desg.tarjeta} />}
             </div>
             {x.sinPrecio > 0 && <div className="text-xs text-amber-300/80">{x.sinPrecio} producto{x.sinPrecio === 1 ? "" : "s"} sin precio de reventa (se cuenta a costo)</div>}
           </a>

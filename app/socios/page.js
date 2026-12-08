@@ -6,6 +6,8 @@ import { mxn } from "@/lib/format";
 import { PREFIJO_PCT } from "@/lib/socios";
 import { useRefrescar } from "@/lib/useRefrescar";
 import { calcularTrazas, deudaCosto, reasignarPagosYo } from "@/lib/traza";
+import { avancePorLote } from "@/lib/avance";
+import BarraAvance, { Candado } from "@/components/BarraAvance";
 
 const n = (x) => Number(x || 0);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -74,6 +76,9 @@ export default function Socios() {
   const pctDe = (s) => (pcts[s] !== undefined ? pcts[s] : pctBase);
 
   const trazas = useMemo(() => calcularTrazas(prods, compras, origen), [prods, compras, origen]);
+  const avances = useMemo(() => avancePorLote(prods), [prods]); // piezas vendidas por lote: candado del reparto
+  const avDe = (u) => avances[u.lote || `P|${u.idProducto}`];
+  const pagoBloqueado = (u, tipo) => tipo !== "Costo" && !avDe(u)?.completo; // la ganancia solo se reparte con el lote vendido al 100%
   const pagosEf = useMemo(() => reasignarPagosYo(prods, pagos, trazas), [prods, pagos, trazas]); // pagos de Yo que en realidad son al socio
   const debeDe = (p) => deudaCosto(p, trazas); // lo que se le regresa al socio: producto + tax
 
@@ -205,13 +210,17 @@ export default function Socios() {
     );
   };
   const sinVentasU = (u) => u.productos.every((p) => n(p.vendidas) === 0);
-  const cuentaVentas = { con: unidades.filter((u) => !sinVentasU(u)).length, sin: unidades.filter(sinVentasU).length };
+  const listoU = (u) => { const l = lineas(u); return !!avDe(u)?.completo && l.tieneGan && l.falGan > TOL; }; // vendido al 100% y con ganancia por repartir
+  const listoYo = (l) => !!avances[l.idLote || `P|${l.idProd}`]?.completo && r2(l.mia - l.pagGan) > TOL;
+  const cuentaVentas = { con: unidades.filter((u) => !sinVentasU(u)).length, sin: unidades.filter(sinVentasU).length,
+    listos: unidades.filter(listoU).length + yo.lotesYo.filter((l) => !(l.socios.size > 0 && l.puse <= TOL && l.pagCosto <= TOL) && listoYo(l)).length };
   const filas = unidades.filter((u) => {
     if (filtro !== "Todos" && u.socio !== filtro) return false;
     if (!coincide(u.nombre, u.socio, u.lote || "", txtProds(u.productos))) return false;
     const sinV = sinVentasU(u);
     if (conVentas === "con" && sinV) return false;
     if (conVentas === "sin" && !sinV) return false;
+    if (conVentas === "listos" && !listoU(u)) return false;
     const l = lineas(u);
     if (sinV) return true; // un lote sin ventas siempre se puede ver
     if (!l.tieneCosto && !l.tieneGan) return false;
@@ -221,6 +230,7 @@ export default function Socios() {
 
   async function pagar(u, tipo, monto, falta) {
     if (!(monto > 0)) return setMsg("Escribe un monto mayor a 0");
+    if (pagoBloqueado(u, tipo)) return setMsg(`${u.nombre || "Este lote"}: aún no se vende todo, la ganancia no se puede repartir.`);
     if (monto > falta + TOL && !confirm(`Es más de lo que falta (${mxn(falta)}). ¿Registrar ${mxn(monto)} de todos modos?`)) return;
     setOcupado(u.k + tipo); setMsg(null);
     const max = pagos.reduce((m, x) => Math.max(m, parseInt(String(x.id_pago).replace(/\D/g, ""), 10) || 0), 0);
@@ -406,6 +416,13 @@ export default function Socios() {
     );
   }
 
+  const cajaBloqueo = (a) => (
+    <div className="mt-2 flex items-start gap-2 rounded-lg border border-white/10 bg-white/5 p-2 text-xs text-white/60">
+      <Candado className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+      <span>Ganancia bloqueada: {a ? `faltan ${a.falta} de ${a.cant} piezas por vender` : "este lote no tiene piezas por vender"}. Se puede repartir hasta que el lote esté vendido al 100%.</span>
+    </div>
+  );
+
   function linea({ u, tipo, debe, pagado, falta }) {
     const clave = u.k + tipo;
     const ok = Math.abs(falta) <= TOL;
@@ -438,7 +455,8 @@ export default function Socios() {
             ))}
           </div>
         )}
-        {lleva && (
+        {lleva && pagoBloqueado(u, tipo) && cajaBloqueo(avDe(u))}
+        {lleva && !pagoBloqueado(u, tipo) && (
           <div className="mt-2 grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-2">
             <input className="input !py-2" type="number" inputMode="decimal" step="any" placeholder="Otro monto" value={montos[clave] ?? ""}
               onChange={(e) => setMontos((m) => ({ ...m, [clave]: e.target.value }))} />
@@ -495,7 +513,8 @@ export default function Socios() {
             ))}
           </div>
         )}
-        {lleva && (
+        {lleva && pagoBloqueado(u, tipo) && cajaBloqueo(avDe(u))}
+        {lleva && !pagoBloqueado(u, tipo) && (
           <div className="mt-2 grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-2">
             <input className="input !py-2" type="number" inputMode="decimal" step="any" placeholder="Otro monto" value={montos[clave] ?? ""}
               onChange={(e) => setMontos((m) => ({ ...m, [clave]: e.target.value }))} />
@@ -524,6 +543,7 @@ export default function Socios() {
                 </div>
                 {chipPct(u.productos)}
               </div>
+              <BarraAvance a={avDe(u)} />
               {verCosto && linea({ u, tipo: "Costo", debe: u.debeCosto, pagado: u.pagCosto, falta: l.falCosto })}
               {verGan && linea({ u, tipo: "Ganancia", debe: u.parte, pagado: u.pagGan, falta: l.falGan })}
               {!verCosto && !verGan && <p className="text-xs text-white/40">{sinV ? "Sin ventas aún. El costo lo pagaste tú, no hay nada que regresar." : "Nada pendiente."}</p>}
@@ -541,6 +561,7 @@ export default function Socios() {
               const sinV = n(l.vend) === 0;
               if (conVentas === "con" && sinV) return null;
               if (conVentas === "sin" && !sinV) return null;
+              if (conVentas === "listos" && !listoYo(l)) return null;
               if (!verPagado && !sinV && !((tieneInv && falInv > TOL) || (tieneGan && falGan > TOL))) return null;
               return (
                 <div key={l.k} className="card space-y-2">
@@ -551,6 +572,7 @@ export default function Socios() {
                     </div>
                     {chipPct(l.productos)}
                   </div>
+                  <BarraAvance a={avances[l.idLote || `P|${l.idProd}`]} />
                   {tieneInv && (verPagado || sinV || falInv > TOL) && lineaYo({ u, l, tipo: "Costo", debe: l.puse, pagado: l.pagCosto, falta: falInv })}
                   {tieneGan && (verPagado || sinV || falGan > TOL) && lineaYo({ u, l, tipo: "Ganancia", debe: l.mia, pagado: l.pagGan, falta: falGan })}
                 </div>
@@ -673,8 +695,8 @@ export default function Socios() {
         </div>
         <div className="flex items-center gap-2 text-sm">
           <span className="text-white/50">Lotes:</span>
-          <div className="flex gap-px rounded-md border border-white/15 p-0.5">
-            {[["todos", "Todos"], ["con", `Con ventas (${cuentaVentas.con})`], ["sin", `Sin ventas (${cuentaVentas.sin})`]].map(([v, l]) => (
+          <div className="flex flex-wrap gap-px rounded-md border border-white/15 p-0.5">
+            {[["todos", "Todos"], ["listos", `Listos para repartir (${cuentaVentas.listos})`], ["con", `Con ventas (${cuentaVentas.con})`], ["sin", `Sin ventas (${cuentaVentas.sin})`]].map(([v, l]) => (
               <button key={v} onClick={() => setConVentas(v)} className={`rounded-[3px] px-3 py-1 ${conVentas === v ? "bg-amber-500/25 text-white" : "text-white/60"}`}>{l}</button>
             ))}
           </div>

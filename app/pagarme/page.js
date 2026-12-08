@@ -6,6 +6,8 @@ import { mxn } from "@/lib/format";
 import { PREFIJO_PCT } from "@/lib/socios";
 import { useRefrescar } from "@/lib/useRefrescar";
 import { calcularTrazas, deudaCosto, reasignarPagosYo } from "@/lib/traza";
+import { avanceDe } from "@/lib/avance";
+import BarraAvance from "@/components/BarraAvance";
 
 const n = (x) => Number(x || 0);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -32,7 +34,7 @@ export default function Pagarme() {
 
   async function cargar() {
     const [p, v, g, c, l] = await Promise.all([
-      sb.from("v_productos").select("id_producto,id_lote,nombre,categoria,socio,quien_puso_costo,cantidad,costo_total,costo_unitario").range(0, 4999),
+      sb.from("v_productos").select("id_producto,id_lote,nombre,categoria,socio,quien_puso_costo,cantidad,vendidas,costo_total,costo_unitario").range(0, 4999),
       sb.from("ventas").select("id_producto,cantidad,monto_neto,estado").not("id_producto", "is", null).neq("estado", "Reembolso").range(0, 4999),
       sb.from("pagos_socios").select("*").range(0, 4999),
       sb.from("config").select("clave,valor"),
@@ -72,8 +74,9 @@ export default function Pagarme() {
     const L = new Map();
     for (const p of prods) {
       const k = p.id_lote || `P|${p.id_producto}`;
-      if (!L.has(k)) L.set(k, { k, idLote: p.id_lote || null, idProd: p.id_producto, nombre: p.id_lote ? (lotes[p.id_lote] || p.id_lote) : p.nombre, socios: new Map(), mi: 0, pagYo: 0, imp: 0, g: 0 });
+      if (!L.has(k)) L.set(k, { k, idLote: p.id_lote || null, idProd: p.id_producto, nombre: p.id_lote ? (lotes[p.id_lote] || p.id_lote) : p.nombre, socios: new Map(), mi: 0, pagYo: 0, imp: 0, g: 0, prods: [] });
       const l = L.get(k);
+      l.prods.push(p);
       const extra = p.categoria === "Costo extra";
       const a = pagadas[p.id_producto] || { q: 0, r: 0 };
       const cu = n(p.costo_unitario);
@@ -100,7 +103,8 @@ export default function Pagarme() {
     const filas = [...L.values()].map((l) => {
       const disponible = r2(l.mi - l.pagYo);
       const faltan = [...l.socios.values()].map((s) => ({ ...s, falta: r2(s.debe - s.pagado) })).filter((s) => s.falta > TOL);
-      return { ...l, disponible, faltan, listo: faltan.length === 0 };
+      const av = avanceDe(l.prods); // candado: la ganancia se reparte hasta vender todo el lote
+      return { ...l, disponible, faltan, av, listo: faltan.length === 0 && av.completo };
     });
     return {
       filas,
@@ -117,6 +121,7 @@ export default function Pagarme() {
 
   async function meePague(f, monto) {
     if (!(monto > 0)) return setMsg("Escribe un monto mayor a 0");
+    if (!f.av.completo) return setMsg(`${f.nombre}: aún no se vende todo, no se puede repartir la ganancia.`);
     if (monto > f.disponible + TOL && !confirm(`Es más de lo disponible (${mxn(f.disponible)}). ¿Registrar ${mxn(monto)} de todos modos?`)) return;
     setOcupado(f.k); setMsg(null);
     const max = pagos.reduce((m, x) => Math.max(m, parseInt(String(x.id_pago).replace(/\D/g, ""), 10) || 0), 0);
@@ -192,6 +197,7 @@ export default function Pagarme() {
                 </div>
                 <b className="shrink-0 text-emerald-400">{mxn(f.disponible)}</b>
               </div>
+              <BarraAvance a={f.av} />
               <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-2">
                 <input className="input !py-2" type="number" inputMode="decimal" step="any" placeholder="Otro monto" value={montos[f.k] ?? ""}
                   onChange={(e) => setMontos((m) => ({ ...m, [f.k]: e.target.value }))} />
@@ -208,12 +214,13 @@ export default function Pagarme() {
 
       {enEspera.length > 0 && (
         <details className="card">
-          <summary className="cursor-pointer text-sm text-amber-300">Aún no: primero hay que pagar a socios ({enEspera.length})</summary>
+          <summary className="cursor-pointer text-sm text-amber-300">Aún no: falta vender el lote o pagar a socios ({enEspera.length})</summary>
           <div className="mt-3 space-y-3 text-sm">
             {enEspera.map((f) => (
               <div key={f.k}>
                 <div className="flex justify-between gap-3"><span className="min-w-0 truncate text-white/80">{f.nombre}</span><span className="shrink-0 text-white/60">{mxn(f.disponible)}</span></div>
-                <div className="text-xs text-white/50">Falta pagar a {f.faltan.map((s) => `${s.socio} ${mxn(s.falta)}`).join(", ")}</div>
+                {!f.av.completo && <div className="mt-1.5"><BarraAvance a={f.av} /></div>}
+                {f.av.completo && f.faltan.length > 0 && <div className="text-xs text-white/50">Falta pagar a {f.faltan.map((s) => `${s.socio} ${mxn(s.falta)}`).join(", ")}</div>}
               </div>
             ))}
           </div>
@@ -221,7 +228,7 @@ export default function Pagarme() {
       )}
 
       <p className="text-xs text-white/40">
-        Solo cuentan las ventas en estado Pagado, con el costo de lo vendido ya descontado. Un lote con socios aparece hasta que ya les pagaste su parte de lo liquidado y lo que pusieron ellos en la compra (producto + tax; el cruce y la aduana los pagas tú).
+        Solo cuentan las ventas en estado Pagado, con el costo de lo vendido ya descontado. Un lote aparece hasta que esté vendido al 100% (candado). Si tiene socios, además hasta que ya les pagaste su parte de lo liquidado y lo que pusieron ellos en la compra (producto + tax; el cruce y la aduana los pagas tú).
       </p>
     </div>
   );

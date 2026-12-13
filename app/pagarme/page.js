@@ -7,7 +7,7 @@ import { PREFIJO_PCT } from "@/lib/socios";
 import { useRefrescar } from "@/lib/useRefrescar";
 import { calcularTrazas, deudaCosto, reasignarPagosYo } from "@/lib/traza";
 import { avanceDe } from "@/lib/avance";
-import BarraAvance from "@/components/BarraAvance";
+import BarraAvance, { motivoBloqueo } from "@/components/BarraAvance";
 
 const n = (x) => Number(x || 0);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -65,6 +65,8 @@ export default function Pagarme() {
   const trazas = useMemo(() => calcularTrazas(prods, compras, origen), [prods, compras, origen]);
 
   const { filas, listoTotal, esperando, yaMePague, impuestos, pagosYo } = useMemo(() => {
+    const ventasPorProd = {};
+    ventas.forEach((v) => { (ventasPorProd[v.id_producto] ||= []).push(v); });
     const pagadas = {};
     ventas.filter((v) => v.estado === "Pagado").forEach((v) => {
       const a = (pagadas[v.id_producto] ||= { q: 0, r: 0 });
@@ -103,8 +105,8 @@ export default function Pagarme() {
     const filas = [...L.values()].map((l) => {
       const disponible = r2(l.mi - l.pagYo);
       const faltan = [...l.socios.values()].map((s) => ({ ...s, falta: r2(s.debe - s.pagado) })).filter((s) => s.falta > TOL);
-      const av = avanceDe(l.prods); // candado: la ganancia se reparte hasta vender todo el lote
-      return { ...l, disponible, faltan, av, listo: faltan.length === 0 && av.completo };
+      const av = avanceDe(l.prods, ventasPorProd); // candado: lote vendido al 100% y ventas cuadradas con el reporte
+      return { ...l, disponible, faltan, av, listo: faltan.length === 0 && av.listo };
     });
     return {
       filas,
@@ -121,7 +123,7 @@ export default function Pagarme() {
 
   async function meePague(f, monto) {
     if (!(monto > 0)) return setMsg("Escribe un monto mayor a 0");
-    if (!f.av.completo) return setMsg(`${f.nombre}: aún no se vende todo, no se puede repartir la ganancia.`);
+    if (!f.av.listo) return setMsg(`${f.nombre}: no se puede repartir la ganancia, ${motivoBloqueo(f.av) || "lote sin piezas"}.`);
     if (monto > f.disponible + TOL && !confirm(`Es más de lo disponible (${mxn(f.disponible)}). ¿Registrar ${mxn(monto)} de todos modos?`)) return;
     setOcupado(f.k); setMsg(null);
     const max = pagos.reduce((m, x) => Math.max(m, parseInt(String(x.id_pago).replace(/\D/g, ""), 10) || 0), 0);
@@ -214,13 +216,13 @@ export default function Pagarme() {
 
       {enEspera.length > 0 && (
         <details className="card">
-          <summary className="cursor-pointer text-sm text-amber-300">Aún no: falta vender el lote o pagar a socios ({enEspera.length})</summary>
+          <summary className="cursor-pointer text-sm text-amber-300">Aún no: falta vender o cuadrar el lote, o pagar a socios ({enEspera.length})</summary>
           <div className="mt-3 space-y-3 text-sm">
             {enEspera.map((f) => (
               <div key={f.k}>
                 <div className="flex justify-between gap-3"><span className="min-w-0 truncate text-white/80">{f.nombre}</span><span className="shrink-0 text-white/60">{mxn(f.disponible)}</span></div>
-                {!f.av.completo && <div className="mt-1.5"><BarraAvance a={f.av} /></div>}
-                {f.av.completo && f.faltan.length > 0 && <div className="text-xs text-white/50">Falta pagar a {f.faltan.map((s) => `${s.socio} ${mxn(s.falta)}`).join(", ")}</div>}
+                {!f.av.listo && <div className="mt-1.5"><BarraAvance a={f.av} /></div>}
+                {f.av.listo && f.faltan.length > 0 && <div className="text-xs text-white/50">Falta pagar a {f.faltan.map((s) => `${s.socio} ${mxn(s.falta)}`).join(", ")}</div>}
               </div>
             ))}
           </div>
@@ -228,7 +230,7 @@ export default function Pagarme() {
       )}
 
       <p className="text-xs text-white/40">
-        Solo cuentan las ventas en estado Pagado, con el costo de lo vendido ya descontado. Un lote aparece hasta que esté vendido al 100% (candado). Si tiene socios, además hasta que ya les pagaste su parte de lo liquidado y lo que pusieron ellos en la compra (producto + tax; el cruce y la aduana los pagas tú).
+        Solo cuentan las ventas en estado Pagado, con el costo de lo vendido ya descontado. Un lote aparece hasta que esté vendido al 100% y sus ventas estén cuadradas con el reporte de TikTok (candado). Si tiene socios, además hasta que ya les pagaste su parte de lo liquidado y lo que pusieron ellos en la compra (producto + tax; el cruce y la aduana los pagas tú).
       </p>
     </div>
   );

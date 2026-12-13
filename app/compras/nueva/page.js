@@ -8,7 +8,7 @@ import { listaSocios } from "@/lib/socios";
 import Combo from "@/components/Combo";
 import { mxn } from "@/lib/format";
 
-const CATEGORIAS = ["Pokémon", "MLB", "NFL", "NBA", "Fut", "Costo extra", "Otro"];
+const CATEGORIAS = ["Pokémon", "One Piece", "MLB", "NFL", "NBA", "Fut", "Costo extra", "Otro"];
 const linea = () => ({ nombre: "", categoria: "Pokémon", cantidad: 1, precio: "", reventa: "", socio: "Yo", quien: "Yo" });
 // A dónde llega el paquete: define si esa compra lleva cruce y tax de USA
 const DIRECCIONES = [

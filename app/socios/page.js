@@ -7,7 +7,7 @@ import { PREFIJO_PCT } from "@/lib/socios";
 import { useRefrescar } from "@/lib/useRefrescar";
 import { calcularTrazas, deudaCosto, reasignarPagosYo } from "@/lib/traza";
 import { avancePorLote } from "@/lib/avance";
-import BarraAvance, { Candado } from "@/components/BarraAvance";
+import BarraAvance, { Candado, motivoBloqueo } from "@/components/BarraAvance";
 
 const n = (x) => Number(x || 0);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -76,9 +76,9 @@ export default function Socios() {
   const pctDe = (s) => (pcts[s] !== undefined ? pcts[s] : pctBase);
 
   const trazas = useMemo(() => calcularTrazas(prods, compras, origen), [prods, compras, origen]);
-  const avances = useMemo(() => avancePorLote(prods), [prods]); // piezas vendidas por lote: candado del reparto
+  const avances = useMemo(() => avancePorLote(prods, ventasPor), [prods, ventasPor]); // piezas vendidas por lote: candado del reparto
   const avDe = (u) => avances[u.lote || `P|${u.idProducto}`];
-  const pagoBloqueado = (u, tipo) => tipo !== "Costo" && !avDe(u)?.completo; // la ganancia solo se reparte con el lote vendido al 100%
+  const pagoBloqueado = (u, tipo) => tipo !== "Costo" && !avDe(u)?.listo; // la ganancia solo se reparte con el lote vendido al 100%
   const pagosEf = useMemo(() => reasignarPagosYo(prods, pagos, trazas), [prods, pagos, trazas]); // pagos de Yo que en realidad son al socio
   const debeDe = (p) => deudaCosto(p, trazas); // lo que se le regresa al socio: producto + tax
 
@@ -210,8 +210,8 @@ export default function Socios() {
     );
   };
   const sinVentasU = (u) => u.productos.every((p) => n(p.vendidas) === 0);
-  const listoU = (u) => { const l = lineas(u); return !!avDe(u)?.completo && l.tieneGan && l.falGan > TOL; }; // vendido al 100% y con ganancia por repartir
-  const listoYo = (l) => !!avances[l.idLote || `P|${l.idProd}`]?.completo && r2(l.mia - l.pagGan) > TOL;
+  const listoU = (u) => { const l = lineas(u); return !!avDe(u)?.listo && l.tieneGan && l.falGan > TOL; }; // vendido al 100% y con ganancia por repartir
+  const listoYo = (l) => !!avances[l.idLote || `P|${l.idProd}`]?.listo && r2(l.mia - l.pagGan) > TOL;
   const cuentaVentas = { con: unidades.filter((u) => !sinVentasU(u)).length, sin: unidades.filter(sinVentasU).length,
     listos: unidades.filter(listoU).length + yo.lotesYo.filter((l) => !(l.socios.size > 0 && l.puse <= TOL && l.pagCosto <= TOL) && listoYo(l)).length };
   const filas = unidades.filter((u) => {
@@ -230,7 +230,7 @@ export default function Socios() {
 
   async function pagar(u, tipo, monto, falta) {
     if (!(monto > 0)) return setMsg("Escribe un monto mayor a 0");
-    if (pagoBloqueado(u, tipo)) return setMsg(`${u.nombre || "Este lote"}: aún no se vende todo, la ganancia no se puede repartir.`);
+    if (pagoBloqueado(u, tipo)) return setMsg(`${u.nombre || "Este lote"}: la ganancia no se puede repartir: ${motivoBloqueo(avDe(u)) || "lote sin piezas"}.`);
     if (monto > falta + TOL && !confirm(`Es más de lo que falta (${mxn(falta)}). ¿Registrar ${mxn(monto)} de todos modos?`)) return;
     setOcupado(u.k + tipo); setMsg(null);
     const max = pagos.reduce((m, x) => Math.max(m, parseInt(String(x.id_pago).replace(/\D/g, ""), 10) || 0), 0);
@@ -419,7 +419,7 @@ export default function Socios() {
   const cajaBloqueo = (a) => (
     <div className="mt-2 flex items-start gap-2 rounded-lg border border-white/10 bg-white/5 p-2 text-xs text-white/60">
       <Candado className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
-      <span>Ganancia bloqueada: {a ? `faltan ${a.falta} de ${a.cant} piezas por vender` : "este lote no tiene piezas por vender"}. Se puede repartir hasta que el lote esté vendido al 100%.</span>
+      <span>Ganancia bloqueada: {a ? motivoBloqueo(a) : "este lote no tiene piezas por vender"}. Se reparte cuando el lote está vendido al 100% y sus ventas cuadradas con el reporte.</span>
     </div>
   );
 

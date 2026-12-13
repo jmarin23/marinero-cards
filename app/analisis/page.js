@@ -1,5 +1,7 @@
 import { supabaseServer } from "@/lib/supabase/server";
 import { analizar } from "@/lib/analisis";
+import { reinversion } from "@/lib/reinversion";
+import Reinversion from "@/components/Reinversion";
 import { mxn, compacto } from "@/lib/format";
 import Panel from "@/components/Panel";
 import { T } from "@/components/Resumen";
@@ -47,14 +49,16 @@ function Tabla({ cols, filas, vacio }) {
 
 export default async function Analisis() {
   const sb = supabaseServer();
-  const [productos, ventas, lotes, cfg] = await Promise.all([
-    todo(sb, "v_productos", "id_producto,id_lote,nombre,categoria,cantidad,costo_total,fecha_compra,creado_en,vendidas,venta_total,inventario,costo_unitario,costo_inventario,ultima_venta,dias_en_inventario"),
+  const [productos, ventas, lotes, cfg, pagos] = await Promise.all([
+    todo(sb, "v_productos", "id_producto,id_lote,nombre,categoria,cantidad,costo_total,fecha_compra,creado_en,vendidas,venta_total,inventario,costo_unitario,costo_inventario,ultima_venta,dias_en_inventario,socio,ganancia_real"),
     todo(sb, "ventas", "id_venta,fecha,id_producto,id_lote,canal,cantidad,monto_neto,estado"),
     todo(sb, "v_lotes", "*"),
     sb.from("config").select("clave,valor"),
+    todo(sb, "pagos_socios", "id_pago,socio,tipo,monto"),
   ]);
   const config = Object.fromEntries((cfg.data || []).map((c) => [c.clave, c.valor]));
   const a = analizar({ productos, ventas, lotes, config });
+  const r = reinversion({ productos, pagos, config, invTotal: a.invTotal, parado: a.capitalAtrapado });
 
   return (
     <div className="space-y-4">
@@ -76,6 +80,11 @@ export default async function Analisis() {
             ))}
           </div>
         )}
+      </Panel>
+
+      <Panel titulo="Ganancia contra reinversión" sub="Cuánto de lo que ganaste ya está en bodega, cuánto se va a compras y cuánto queda libre">
+        <Reinversion r={r} />
+        <p className="mt-3 text-xs text-white/45">Mi ganancia neta = ganancia de lo vendido − parte de socios − impuestos. Disponible = neta − lo que ya te pagaste. Las compras futuras son un número tuyo (se guarda al salir del campo); la bodega es lo que hay hoy a costo.</p>
       </Panel>
 
       <Panel titulo="Ventas contra compras por mes" sub="Cuánto metiste a mercancía y cuánto recuperaste cada mes"><VentasVsCompras meses={a.meses} /></Panel>

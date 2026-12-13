@@ -10,6 +10,12 @@ import { mxn } from "@/lib/format";
 
 const CATEGORIAS = ["Pokémon", "MLB", "NFL", "NBA", "Fut", "Costo extra", "Otro"];
 const linea = () => ({ nombre: "", categoria: "Pokémon", cantidad: 1, precio: "", reventa: "", socio: "Yo", quien: "Yo" });
+// A dónde llega el paquete: define si esa compra lleva cruce y tax de USA
+const DIRECCIONES = [
+  { nombre: "Toño Fresno", cruce: false, tax: true },
+  { nombre: "Jetpack", cruce: true, tax: true },
+  { nombre: "Casa Marin", cruce: false, tax: false },
+];
 const num = (x) => Number(x) || 0;
 const siguiente = (ids, pref, pad) => {
   const max = ids.reduce((m, id) => Math.max(m, parseInt(String(id).replace(/\D/g, ""), 10) || 0), 0);
@@ -33,6 +39,7 @@ export default function NuevaCompra() {
   const [cruce, setCruce] = useState(""); // cruce USA–México (siempre MXN)
   const [tarjeta, setTarjeta] = useState(""); // con qué tarjeta se pagó (dueño y cuál)
   const [tarjetaOtra, setTarjetaOtra] = useState("");
+  const [direccion, setDireccion] = useState(""); // a dónde llega el paquete: define si lleva cruce y tax
   const [lineas, setLineas] = useState([linea()]);
   const [msg, setMsg] = useState(null);
   const [guardando, setGuardando] = useState(false);
@@ -52,7 +59,7 @@ export default function NuevaCompra() {
     setFecha(lo.fecha || (ps || []).find((p) => p.fecha_compra)?.fecha_compra || "");
     setMoneda(mon); setTc(String(tcN)); setImpuesto(String(ad));
     setEnvio(cp?.envio ? String(cp.envio) : ""); setTaxUsa(cp?.taxUsa ? String(cp.taxUsa) : ""); setCruce(cp?.cruce ? String(cp.cruce) : "");
-    setTarjeta(cp?.tarjeta || ""); setTarjetaOtra(cp?.tarjetaOtra || "");
+    setTarjeta(cp?.tarjeta || ""); setTarjetaOtra(cp?.tarjetaOtra || ""); setDireccion(cp?.direccion || "");
     setSinDatos(!cp);
     setLineas((ps || []).map((p) => {
       const unit = num(p.cantidad) > 0 ? num(p.costo_total) / num(p.cantidad) : 0;
@@ -81,23 +88,25 @@ export default function NuevaCompra() {
   const factor = moneda === "USD" ? num(tc) : 1;
   const subtotales = lineas.map((l) => num(l.precio) * num(l.cantidad));
   const sumaSub = subtotales.reduce((a, b) => a + b, 0);
-  const pctTax = moneda === "USD" ? num(taxUsa) / 100 : 0; // tax del vendedor en USA (solo compras en USD)
+  const regla = DIRECCIONES.find((d) => d.nombre === direccion) || { cruce: true, tax: true }; // sin dirección elegida se pueden capturar ambos
+  const cruceN = regla.cruce ? num(cruce) : 0, taxN = regla.tax ? num(taxUsa) : 0;
+  const pctTax = moneda === "USD" ? taxN / 100 : 0; // tax del vendedor en USA (solo compras en USD)
   const calculo = lineas.map((l, i) => {
     const envioParte = sumaSub > 0 ? (num(envio) * subtotales[i]) / sumaSub : 0; // envío prorrateado
     const conAduana = (subtotales[i] + envioParte) * factor * (1 + num(impuesto) / 100); // la aduana va sobre producto + envío
-    const cruceParte = sumaSub > 0 ? (num(cruce) * subtotales[i]) / sumaSub : 0; // cruce USA–México prorrateado (en MXN, sin aduana)
+    const cruceParte = sumaSub > 0 ? (cruceN * subtotales[i]) / sumaSub : 0; // cruce USA–México prorrateado (en MXN, sin aduana)
     const total = Math.round((conAduana + subtotales[i] * pctTax * factor + cruceParte) * 100) / 100; // el tax de USA va sobre el producto
     return { total, unit: num(l.cantidad) > 0 ? total / num(l.cantidad) : 0 };
   });
   const totalLote = calculo.reduce((a, c) => a + c.total, 0);
   const desglose = {
-    productos: sumaSub * factor, envio: num(envio) * factor, tax: sumaSub * pctTax * factor, cruce: sumaSub > 0 ? num(cruce) : 0,
+    productos: sumaSub * factor, envio: num(envio) * factor, tax: sumaSub * pctTax * factor, cruce: sumaSub > 0 ? cruceN : 0,
     aduana: (sumaSub + num(envio)) * factor * (num(impuesto) / 100),
   };
 
   const setL = (i, k, v) => setLineas((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
 
-  const datosCompra = () => ({ moneda, tc: num(tc), aduana: num(impuesto), envio: num(envio), taxUsa: num(taxUsa), cruce: num(cruce), tarjeta, tarjetaOtra: tarjeta === "OTRAS" ? tarjetaOtra.trim() : "" });
+  const datosCompra = () => ({ moneda, tc: num(tc), aduana: num(impuesto), envio: num(envio), taxUsa: taxN, cruce: cruceN, direccion, tarjeta, tarjetaOtra: tarjeta === "OTRAS" ? tarjetaOtra.trim() : "" });
 
   async function guardarEdicion() {
     setMsg(null);
@@ -284,6 +293,19 @@ alter table productos add column if not exists precio_origen numeric;`}</pre>
       </section>
 
       <section className="card space-y-3">
+        <h2 className="text-sm text-white/60">Dirección de envío</h2>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          {DIRECCIONES.map((d) => (
+            <button key={d.nombre} onClick={() => setDireccion(direccion === d.nombre ? "" : d.nombre)}
+              className={`rounded-lg border px-2 py-3 text-sm leading-tight ${direccion === d.nombre ? "border-amber-500 bg-amber-500/20 text-amber-300" : "border-white/15"}`}>
+              {d.nombre}<span className="mt-0.5 block text-xs text-white/50">{d.cruce ? "con cruce" : "sin cruce"} · {d.tax ? "con tax" : "sin tax"}</span>
+            </button>
+          ))}
+        </div>
+        {direccion && <p className="text-xs text-white/40">{direccion}: {regla.cruce ? "lleva cruce" : "no lleva cruce"} y {regla.tax ? "lleva tax de USA" : "no lleva tax de USA"}. Los campos que no aplican se ocultan y cuentan como $0.</p>}
+      </section>
+
+      <section className="card space-y-3">
         <h2 className="text-sm text-white/60">Moneda y cargos</h2>
         <div className="grid grid-cols-2 gap-2">
           {["MXN", "USD"].map((m) => (
@@ -303,10 +325,10 @@ alter table productos add column if not exists precio_origen numeric;`}</pre>
           <label className="text-sm text-white/60">Envío total ({moneda})
             <input className="input mt-1" type="number" step="any" inputMode="decimal" value={envio} onChange={(e) => setEnvio(e.target.value)} placeholder="se reparte entre productos" />
           </label>
-          <label className="text-sm text-white/60">Cruce USA–México (MXN)
+          {regla.cruce && <label className="text-sm text-white/60">Cruce USA–México (MXN)
             <input className="input mt-1" type="number" step="any" inputMode="decimal" value={cruce} onChange={(e) => setCruce(e.target.value)} placeholder="lo que cobró el cruce" />
-          </label>
-          {moneda === "USD" && (
+          </label>}
+          {moneda === "USD" && regla.tax && (
             <label className="text-sm text-white/60">Tax de USA (%)
               <input className="input mt-1" type="number" step="any" inputMode="decimal" value={taxUsa} onChange={(e) => setTaxUsa(e.target.value)} placeholder="el que cobra la tienda" />
             </label>

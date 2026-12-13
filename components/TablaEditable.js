@@ -22,6 +22,7 @@ export default function TablaEditable({ tabla, chipsIniciales = {} }) {
   const [borrar, setBorrar] = useState(false);
   const [cargando, setCargando] = useState(true);
   const [vender, setVender] = useState(null);
+  const [entrega, setEntrega] = useState("todos"); // lotes por Jetpack: todos | por recibir | recibidos
 
   async function cargar() {
     let qy = sb.from(cfg.vista).select("*").order(cfg.orden, { ascending: !cfg.desc }).range(0, 4999);
@@ -32,6 +33,12 @@ export default function TablaEditable({ tabla, chipsIniciales = {} }) {
       sb.from("productos").select("id_producto,id_lote,nombre,socio,quien_puso_costo").range(0, 4999),
       sb.from("lotes").select("id_lote,nombre").range(0, 4999),
     ]);
+    // lotes que llegan por Jetpack: se marca producto por producto cuál ya llegó (se guarda dentro de lotes.compra)
+    const cpLote = {};
+    if (tabla === "inventario") {
+      const lc = await sb.from("lotes").select("id_lote,compra").range(0, 4999);
+      if (!lc.error) (lc.data || []).forEach((x) => { cpLote[x.id_lote] = x.compra || null; });
+    }
     const np = Object.fromEntries((pr.data || []).map((x) => [x.id_producto, x.nombre]));
     const nl = Object.fromEntries((lo.data || []).map((x) => [x.id_lote, x.nombre]));
     const porLote = {};
@@ -45,7 +52,9 @@ export default function TablaEditable({ tabla, chipsIniciales = {} }) {
         _socios: socios.join(", "),
         _socio: tabla === "ventas" ? pp?.socio || "" : unico(ps.map((x) => x.socio)),
         _quien: tabla === "ventas" ? pp?.quien_puso_costo || "" : unico(ps.map((x) => x.quien_puso_costo)),
-        _alcance: "", _nprod: ps.length };
+        _alcance: "", _nprod: ps.length,
+        _jetpack: cpLote[r.id_lote]?.direccion === "Jetpack",
+        _recibido: (cpLote[r.id_lote]?.recibidos || []).includes(r.id_producto) };
     });
     setFilas(cfg.filtro && !chipsIniciales.id_lote ? dec.filter(cfg.filtro) : dec); // dentro de un lote se ve todo, incluso lo agotado
     setCargando(false);
@@ -76,12 +85,13 @@ export default function TablaEditable({ tabla, chipsIniciales = {} }) {
     // busca solo en lo que se ve en la tarjeta (sin los datos internos del socio del lote), sin acentos y con todas las palabras
     const norm = (x) => String(x ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
     const palabras = norm(q).split(/\s+/).filter(Boolean);
-    const INTERNOS = new Set(["_socios", "_socio", "_quien", "_alcance", "_nprod"]);
+    const INTERNOS = new Set(["_socios", "_socio", "_quien", "_alcance", "_nprod", "_jetpack", "_recibido"]);
     const pajar = (r) => norm([...Object.entries(r).filter(([k]) => !INTERNOS.has(k)).map(([, v]) => v), cfg.sub ? cfg.sub(r) : ""].join(" "));
     return filas.filter((r) =>
+      (entrega === "todos" || !r._jetpack || (entrega === "recibidos" ? r._recibido : !r._recibido)) &&
       Object.entries(chips).every(([k, v]) => !v || String(r[k] ?? "") === v) &&
       (!palabras.length || (() => { const h = pajar(r); return palabras.every((w) => h.includes(w)); })()));
-  }, [q, filas, chips]);
+  }, [q, filas, chips, entrega]);
   const resumen = cfg.resumen ? cfg.resumen(visibles) : null;
 
   async function siguienteId() {
@@ -162,6 +172,20 @@ export default function TablaEditable({ tabla, chipsIniciales = {} }) {
     return { ...e, datos: d };
   });
 
+  // marca (o desmarca) como recibidos uno o varios productos de un mismo lote Jetpack
+  async function marcarRecibido(idLote, ids, valor) {
+    if (!idLote) return;
+    setMsg(null);
+    const { data, error } = await sb.from("lotes").select("compra").eq("id_lote", idLote).single();
+    if (error) return setMsg({ ok: false, t: error.message });
+    const cp = data?.compra || {};
+    const s = new Set(cp.recibidos || []);
+    ids.forEach((id) => (valor ? s.add(id) : s.delete(id)));
+    const { error: e2 } = await sb.from("lotes").update({ compra: { ...cp, recibidos: [...s] } }).eq("id_lote", idLote);
+    if (e2) return setMsg({ ok: false, t: e2.message });
+    setFilas((fs) => fs.map((x) => (x.id_lote === idLote && ids.includes(x.id_producto) ? { ...x, _recibido: valor } : x)));
+  }
+
   function derecha(r) {
     const d = cfg.derecha(r);
     const v = r[d.k];
@@ -196,6 +220,19 @@ export default function TablaEditable({ tabla, chipsIniciales = {} }) {
           </div>
         );
       })}
+      {filas.some((r) => r._jetpack) && (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-white/50">Entrega Jetpack:</span>
+          <div className="flex gap-px rounded-md border border-white/15 p-0.5">
+            {[["todos", "Todos"], ["por", "Por recibir"], ["recibidos", "Recibidos"]].map(([v, l]) => (
+              <button key={v} onClick={() => setEntrega(v === "por" ? "por recibir" : v)} className={`rounded-[3px] px-3 py-1 ${(entrega === (v === "por" ? "por recibir" : v)) ? "bg-amber-500/25 text-white" : "text-white/60"}`}>{l}</button>
+            ))}
+          </div>
+          {chips.id_lote && filas.some((r) => r.id_lote === chips.id_lote && r._jetpack && !r._recibido) && (
+            <button className="text-amber-300 underline" onClick={() => marcarRecibido(chips.id_lote, filas.filter((r) => r.id_lote === chips.id_lote).map((r) => r.id_producto), true)}>Llegó todo el lote</button>
+          )}
+        </div>
+      )}
       <p className="text-xs text-white/40">{visibles.length} registros · toca uno para editarlo</p>
 
       {cargando ? <p className="text-white/50">Cargando…</p> : (
@@ -209,6 +246,15 @@ export default function TablaEditable({ tabla, chipsIniciales = {} }) {
                 </span>
                 <span className="shrink-0 text-sm">{derecha(r)}</span>
               </button>
+              {r._jetpack && (
+                <button onClick={() => marcarRecibido(r.id_lote, [r.id_producto], !r._recibido)} aria-pressed={!!r._recibido}
+                  className={`ml-1 flex shrink-0 flex-col items-center gap-0.5 rounded-lg border px-2 py-1.5 text-[0.625rem] leading-tight ${r._recibido ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300" : "border-amber-500/50 text-amber-300"}`}>
+                  <span className={`flex h-5 w-5 items-center justify-center rounded border ${r._recibido ? "border-emerald-400 bg-emerald-500 text-[#0b0d0f]" : "border-amber-400/70"}`}>
+                    {r._recibido && <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="3.5" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12l5 5 9-10" /></svg>}
+                  </span>
+                  {r._recibido ? "Recibido" : "En camino"}
+                </button>
+              )}
               {cfg.vender && Number(r.inventario) > 0 && (
                 <button onClick={() => setVender(r)} className="mr-3 shrink-0 rounded-lg bg-amber-500 px-3 py-2 text-sm font-semibold text-[#ffffff]">Vender</button>
               )}

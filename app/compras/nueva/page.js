@@ -39,6 +39,7 @@ export default function NuevaCompra() {
   const [cruce, setCruce] = useState(""); // cruce USA–México (siempre MXN)
   const [tarjeta, setTarjeta] = useState(""); // con qué tarjeta se pagó (dueño y cuál)
   const [tarjetaOtra, setTarjetaOtra] = useState("");
+  const [recibidos, setRecibidos] = useState([]); // productos Jetpack ya recibidos (se marcan en Inventario; aquí solo se conservan)
   const [direccion, setDireccion] = useState(""); // a dónde llega el paquete: define si lleva cruce y tax
   const [lineas, setLineas] = useState([linea()]);
   const [msg, setMsg] = useState(null);
@@ -59,7 +60,7 @@ export default function NuevaCompra() {
     setFecha(lo.fecha || (ps || []).find((p) => p.fecha_compra)?.fecha_compra || "");
     setMoneda(mon); setTc(String(tcN)); setImpuesto(String(ad));
     setEnvio(cp?.envio ? String(cp.envio) : ""); setTaxUsa(cp?.taxUsa ? String(cp.taxUsa) : ""); setCruce(cp?.cruce ? String(cp.cruce) : "");
-    setTarjeta(cp?.tarjeta || ""); setTarjetaOtra(cp?.tarjetaOtra || ""); setDireccion(cp?.direccion || "");
+    setTarjeta(cp?.tarjeta || ""); setTarjetaOtra(cp?.tarjetaOtra || ""); setDireccion(cp?.direccion || ""); setRecibidos(Array.isArray(cp?.recibidos) ? cp.recibidos : []);
     setSinDatos(!cp);
     setLineas((ps || []).map((p) => {
       const unit = num(p.cantidad) > 0 ? num(p.costo_total) / num(p.cantidad) : 0;
@@ -106,7 +107,7 @@ export default function NuevaCompra() {
 
   const setL = (i, k, v) => setLineas((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
 
-  const datosCompra = () => ({ moneda, tc: num(tc), aduana: num(impuesto), envio: num(envio), taxUsa: taxN, cruce: cruceN, direccion, tarjeta, tarjetaOtra: tarjeta === "OTRAS" ? tarjetaOtra.trim() : "" });
+  const datosCompra = () => ({ moneda, tc: num(tc), aduana: num(impuesto), envio: num(envio), taxUsa: taxN, cruce: cruceN, direccion, ...(recibidos.length ? { recibidos } : {}), tarjeta, tarjetaOtra: tarjeta === "OTRAS" ? tarjetaOtra.trim() : "" });
 
   async function guardarEdicion() {
     setMsg(null);

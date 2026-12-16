@@ -69,6 +69,7 @@ export default function Libreta() {
   const [ed, setEd] = useState(null);
   const [ocupado, setOcupado] = useState(false);
   const [pegado, setPegado] = useState("");
+  const [juntar, setJuntar] = useState(null); // formulario para juntar varios registros en 1 venta
   const refProducto = useRef(null);
 
   async function cargar() {
@@ -206,6 +207,43 @@ export default function Libreta() {
     cargar();
   }
 
+  // ---- juntar 2+ registros (ej. sobres sueltos del mismo producto) en UNA sola venta ----
+  const sumCant = porPasar.reduce((t, r) => t + n(r.cantidad), 0);
+  const sumMonto = porPasar.reduce((t, r) => t + n(r.monto), 0);
+  function abrirJuntar() {
+    const conteo = new Map();
+    porPasar.forEach((r) => conteo.set(r.producto.trim(), (conteo.get(r.producto.trim()) || 0) + 1));
+    const producto = [...conteo.entries()].sort((a, b) => b[1] - a[1])[0][0]; // el nombre que más se repite
+    const ids = [...new Set(porPasar.map((r) => r.id_producto || ""))];
+    const clientes = [...new Set(porPasar.map((r) => (r.cliente || "").trim()).filter(Boolean))];
+    const fecha = porPasar.map((r) => r.fecha || "").sort().pop() || hoy(); // la última: cuando se completó la venta
+    setJuntar({ producto, id_producto: ids.length === 1 ? ids[0] : "", cliente: clientes.join(", "), fecha });
+  }
+  async function juntarVenta() {
+    if (porPasar.length < 2 || !juntar) return;
+    if (!juntar.producto.trim()) return setMsg({ ok: false, t: "Falta el nombre del producto" });
+    setOcupado(true); setMsg(null);
+    const { data: ult } = await sb.from("ventas").select("id_venta").like("id_venta", "V%").order("id_venta", { ascending: false }).limit(1);
+    const id = "V" + String((ult?.[0] ? parseInt(ult[0].id_venta.slice(1), 10) || 0 : 0) + 1).padStart(4, "0");
+    const p = juntar.id_producto ? prodPorId[juntar.id_producto] : null;
+    const { error } = await sb.from("ventas").insert({
+      id_venta: id, fecha: juntar.fecha || null, id_producto: p ? p.id_producto : null, id_lote: p ? p.id_lote : null,
+      canal: "Externa", cantidad: sumCant, monto_neto: r2(sumMonto), estado: "Pagado",
+      cliente_notas: p ? (juntar.cliente.trim() || null) : `${juntar.producto.trim()} | ${juntar.cliente.trim() || "sin cliente"}`,
+    });
+    if (error) { setOcupado(false); return setMsg({ ok: false, t: error.message }); }
+    const { error: e2 } = await sb.from("libreta").update({ pasada_a: id }).in("id", porPasar.map((r) => r.id));
+    setOcupado(false);
+    if (e2) { cargar(); return setMsg({ ok: false, t: `La venta ${id} se creó, pero no pude marcar los registros como pasados: ${e2.message}` }); }
+    setJuntar(null); setSel(new Set());
+    setMsg({ ok: true, t: `${porPasar.length} registros juntos en 1 venta (${id}): ${sumCant} pzas · ${mxn(sumMonto)}` });
+    cargar();
+  }
+  // elige todos los pendientes que se ven (útil después de filtrar por un producto)
+  const pendVista = vista.filter((r) => !r.pasada_a);
+  const todosElegidos = pendVista.length > 0 && pendVista.every((r) => sel.has(r.id));
+  const elegirTodos = () => setSel((s) => { const x = new Set(s); pendVista.forEach((r) => (todosElegidos ? x.delete(r.id) : x.add(r.id))); return x; });
+
   const alternar = (id) => setSel((s) => { const x = new Set(s); x.has(id) ? x.delete(id) : x.add(id); return x; });
   const campos = (g, set, conEnter) => (
     <div className="space-y-2">
@@ -291,6 +329,7 @@ export default function Libreta() {
         {[["pendientes", "Por pasar"], ["pasadas", "Ya pasadas"], ["todas", "Todas"]].map(([v, l]) => (
           <button key={v} onClick={() => setFiltro(v)} className={`rounded-md border px-3 py-1 ${filtro === v ? "border-amber-500 text-amber-300" : "border-white/10 text-white/60"}`}>{l}</button>
         ))}
+        {pendVista.length > 1 && <button onClick={elegirTodos} className="rounded-md border border-white/10 px-3 py-1 text-white/60">{todosElegidos ? "Quitar selección" : `Elegir los ${pendVista.length}`}</button>}
         <span className="ml-auto self-center text-white/40">{vista.length}</span>
       </div>
       <input className="input" placeholder="Buscar producto o cliente…" value={q} onChange={(e) => setQ(e.target.value)} />
@@ -352,11 +391,65 @@ export default function Libreta() {
         {vista.length === 0 && <p className="text-sm text-white/50">{filas.length ? "Nada con ese filtro." : "Aún no hay nada apuntado. Agrega tu primera línea arriba."}</p>}
       </section>
 
+      {juntar && porPasar.length > 1 && (
+        <div className="fixed inset-0 z-50 flex items-end bg-black/70 sm:items-center sm:justify-center" onClick={() => setJuntar(null)}>
+          <div className="max-h-[92vh] w-full space-y-3 overflow-y-auto rounded-t-2xl bg-surface p-5 sm:max-w-lg sm:rounded-2xl" onClick={(e) => e.stopPropagation()}>
+            <h2 className="text-lg font-semibold">Juntar {porPasar.length} registros en 1 venta</h2>
+            <div className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-white/10 p-2 text-xs">
+              {[...porPasar].sort((a, b) => String(a.fecha).localeCompare(String(b.fecha))).map((r) => (
+                <div key={r.id} className="flex justify-between gap-3 text-white/70">
+                  <span className="min-w-0 truncate">{corta(r.fecha)} · {r.producto}{r.cliente ? ` · ${r.cliente}` : ""} · {n(r.cantidad)} pza{n(r.cantidad) === 1 ? "" : "s"}</span>
+                  <span className="shrink-0">{mxn(r.monto)}</span>
+                </div>
+              ))}
+              <div className="flex justify-between border-t border-white/10 pt-1 text-sm font-semibold text-white"><span>Queda en 1 venta</span><span>{sumCant} pzas · {mxn(sumMonto)}</span></div>
+              <div className="text-white/50">{mxn(sumMonto / (sumCant || 1))} por pieza en promedio</div>
+            </div>
+            {new Set(porPasar.map((r) => norm(r.producto))).size > 1 && (
+              <p className="rounded-lg border border-amber-500/40 p-2 text-xs text-amber-300">Los registros tienen nombres distintos. Revisa que sí sea el mismo producto antes de juntarlos.</p>
+            )}
+            <label className="block text-xs text-white/50">Producto
+              <input className="input mt-1" value={juntar.producto} onChange={(e) => setJuntar({ ...juntar, producto: e.target.value })} />
+            </label>
+            <label className="block text-xs text-white/50">Cliente o notas
+              <input className="input mt-1" value={juntar.cliente} onChange={(e) => setJuntar({ ...juntar, cliente: e.target.value })} />
+            </label>
+            <label className="block text-xs text-white/50">Fecha de la venta
+              <input className="input mt-1" type="date" value={juntar.fecha} onChange={(e) => setJuntar({ ...juntar, fecha: e.target.value })} />
+            </label>
+            <details className="text-xs" open={!!juntar.id_producto}>
+              <summary className="cursor-pointer text-white/50">Ligar a un producto del inventario (para que descuente)</summary>
+              <Combo value={juntar.id_producto} onChange={(v) => setJuntar({ ...juntar, id_producto: v })} options={opcionesProd} vacio="— sin ligar (venta suelta) —" placeholder="Busca el producto…" />
+            </details>
+            {juntar.id_producto && prodPorId[juntar.id_producto] && sumCant > Number(prodPorId[juntar.id_producto].inventario) && (
+              <p className="text-xs text-red-300">Solo quedan {Number(prodPorId[juntar.id_producto].inventario)} en inventario y estás vendiendo {sumCant}.</p>
+            )}
+            {msg && !msg.ok && <p className="text-sm text-red-300">{msg.t}</p>}
+            <div className="flex gap-3">
+              <button className="btn flex-1" disabled={ocupado} onClick={juntarVenta}>Crear la venta</button>
+              <button className="rounded-lg border border-white/20 px-4" onClick={() => setJuntar(null)}>Cancelar</button>
+            </div>
+            <p className="text-xs text-white/40">Se crea una sola venta (canal Externa, Pagado) y los {porPasar.length} registros quedan marcados como pasados.</p>
+          </div>
+        </div>
+      )}
+
       {porPasar.length > 0 && (
         <div className="fixed inset-x-0 bottom-14 z-30 mx-auto max-w-3xl px-4">
-          <button className="btn w-full shadow-lg" disabled={ocupado} onClick={pasar}>
-            Pasar {porPasar.length} a Ventas · {mxn(porPasar.reduce((t, r) => t + n(r.monto), 0))}
-          </button>
+          {porPasar.length > 1 ? (
+            <div className="grid grid-cols-[1fr_1.4fr] gap-2 shadow-lg">
+              <button className="rounded-lg border border-amber-500/60 bg-[#15171a] px-2 py-3 text-sm leading-tight text-amber-300" disabled={ocupado} onClick={pasar}>
+                Pasar {porPasar.length} por separado
+              </button>
+              <button className="btn" disabled={ocupado} onClick={abrirJuntar}>
+                Juntar {porPasar.length} en 1 venta · {mxn(sumMonto)}
+              </button>
+            </div>
+          ) : (
+            <button className="btn w-full shadow-lg" disabled={ocupado} onClick={pasar}>
+              Pasar {porPasar.length} a Ventas · {mxn(sumMonto)}
+            </button>
+          )}
         </div>
       )}
     </div>

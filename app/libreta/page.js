@@ -217,26 +217,33 @@ export default function Libreta() {
     const ids = [...new Set(porPasar.map((r) => r.id_producto || ""))];
     const clientes = [...new Set(porPasar.map((r) => (r.cliente || "").trim()).filter(Boolean))];
     const fecha = porPasar.map((r) => r.fecha || "").sort().pop() || hoy(); // la última: cuando se completó la venta
-    setJuntar({ producto, id_producto: ids.length === 1 ? ids[0] : "", cliente: clientes.join(", "), fecha });
+    setJuntar({ producto, id_producto: ids.length === 1 ? ids[0] : "", cliente: clientes.join(", "), fecha, cant: String(sumCant) });
   }
   async function juntarVenta() {
     if (porPasar.length < 2 || !juntar) return;
     if (!juntar.producto.trim()) return setMsg({ ok: false, t: "Falta el nombre del producto" });
+    const cantVenta = n(juntar.cant);
+    if (!(cantVenta > 0)) return setMsg({ ok: false, t: "La cantidad de la venta tiene que ser mayor a 0" });
     setOcupado(true); setMsg(null);
     const { data: ult } = await sb.from("ventas").select("id_venta").like("id_venta", "V%").order("id_venta", { ascending: false }).limit(1);
     const id = "V" + String((ult?.[0] ? parseInt(ult[0].id_venta.slice(1), 10) || 0 : 0) + 1).padStart(4, "0");
     const p = juntar.id_producto ? prodPorId[juntar.id_producto] : null;
     const { error } = await sb.from("ventas").insert({
       id_venta: id, fecha: juntar.fecha || null, id_producto: p ? p.id_producto : null, id_lote: p ? p.id_lote : null,
-      canal: "Externa", cantidad: sumCant, monto_neto: r2(sumMonto), estado: "Pagado",
-      cliente_notas: p ? (juntar.cliente.trim() || null) : `${juntar.producto.trim()} | ${juntar.cliente.trim() || "sin cliente"}`,
+      canal: "Externa", cantidad: cantVenta, monto_neto: r2(sumMonto), estado: "Pagado",
+      cliente_notas: (() => {
+        const base = juntar.cliente.trim();
+        const suelto = cantVenta !== sumCant ? `${sumCant} pzas sueltas juntadas` : ""; // ej. 5 sobres = 1 binder
+        const nota = [base, suelto].filter(Boolean).join(" · ");
+        return p ? (nota || null) : `${juntar.producto.trim()} | ${nota || "sin cliente"}`;
+      })(),
     });
     if (error) { setOcupado(false); return setMsg({ ok: false, t: error.message }); }
     const { error: e2 } = await sb.from("libreta").update({ pasada_a: id }).in("id", porPasar.map((r) => r.id));
     setOcupado(false);
     if (e2) { cargar(); return setMsg({ ok: false, t: `La venta ${id} se creó, pero no pude marcar los registros como pasados: ${e2.message}` }); }
     setJuntar(null); setSel(new Set());
-    setMsg({ ok: true, t: `${porPasar.length} registros juntos en 1 venta (${id}): ${sumCant} pzas · ${mxn(sumMonto)}` });
+    setMsg({ ok: true, t: `${porPasar.length} registros juntos en 1 venta (${id}): ${cantVenta} pza${cantVenta === 1 ? "" : "s"} · ${mxn(sumMonto)}` });
     cargar();
   }
   // elige todos los pendientes que se ven (útil después de filtrar por un producto)
@@ -402,14 +409,18 @@ export default function Libreta() {
                   <span className="shrink-0">{mxn(r.monto)}</span>
                 </div>
               ))}
-              <div className="flex justify-between border-t border-white/10 pt-1 text-sm font-semibold text-white"><span>Queda en 1 venta</span><span>{sumCant} pzas · {mxn(sumMonto)}</span></div>
-              <div className="text-white/50">{mxn(sumMonto / (sumCant || 1))} por pieza en promedio</div>
+              <div className="flex justify-between border-t border-white/10 pt-1 text-sm font-semibold text-white"><span>Queda en 1 venta</span><span>{n(juntar.cant) || 0} pza{n(juntar.cant) === 1 ? "" : "s"} · {mxn(sumMonto)}</span></div>
+              <div className="text-white/50">{sumCant} pzas sueltas apuntadas · {mxn(sumMonto / (n(juntar.cant) || 1))} por pieza de la venta</div>
             </div>
             {new Set(porPasar.map((r) => norm(r.producto))).size > 1 && (
               <p className="rounded-lg border border-amber-500/40 p-2 text-xs text-amber-300">Los registros tienen nombres distintos. Revisa que sí sea el mismo producto antes de juntarlos.</p>
             )}
             <label className="block text-xs text-white/50">Producto
               <input className="input mt-1" value={juntar.producto} onChange={(e) => setJuntar({ ...juntar, producto: e.target.value })} />
+            </label>
+            <label className="block text-xs text-white/50">Cantidad de la venta (lo que se descuenta del inventario)
+              <input className="input mt-1" type="number" inputMode="decimal" value={juntar.cant} onChange={(e) => setJuntar({ ...juntar, cant: e.target.value })} />
+              <span className="mt-1 block text-white/40">Apuntaste {sumCant} pzas sueltas. Si juntas son 1 binder, caja o ETB, pon 1. Si cada una es una pieza de inventario, deja {sumCant}.</span>
             </label>
             <label className="block text-xs text-white/50">Cliente o notas
               <input className="input mt-1" value={juntar.cliente} onChange={(e) => setJuntar({ ...juntar, cliente: e.target.value })} />
@@ -421,8 +432,8 @@ export default function Libreta() {
               <summary className="cursor-pointer text-white/50">Ligar a un producto del inventario (para que descuente)</summary>
               <Combo value={juntar.id_producto} onChange={(v) => setJuntar({ ...juntar, id_producto: v })} options={opcionesProd} vacio="— sin ligar (venta suelta) —" placeholder="Busca el producto…" />
             </details>
-            {juntar.id_producto && prodPorId[juntar.id_producto] && sumCant > Number(prodPorId[juntar.id_producto].inventario) && (
-              <p className="text-xs text-red-300">Solo quedan {Number(prodPorId[juntar.id_producto].inventario)} en inventario y estás vendiendo {sumCant}.</p>
+            {juntar.id_producto && prodPorId[juntar.id_producto] && n(juntar.cant) > Number(prodPorId[juntar.id_producto].inventario) && (
+              <p className="text-xs text-red-300">Solo quedan {Number(prodPorId[juntar.id_producto].inventario)} en inventario y estás vendiendo {n(juntar.cant)}.</p>
             )}
             {msg && !msg.ok && <p className="text-sm text-red-300">{msg.t}</p>}
             <div className="flex gap-3">

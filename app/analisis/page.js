@@ -58,7 +58,7 @@ export default async function Analisis() {
   ]);
   const config = Object.fromEntries((cfg.data || []).map((c) => [c.clave, c.valor]));
   const a = analizar({ productos, ventas, lotes, config });
-  const r = reinversion({ productos, pagos, config, invTotal: a.invTotal, parado: a.capitalAtrapado });
+  const r = reinversion({ productos, ventas, pagos, config, invTotal: a.invTotal, parado: a.capitalAtrapado });
 
   return (
     <div className="space-y-4">
@@ -84,7 +84,7 @@ export default async function Analisis() {
 
       <Panel titulo="Ganancia contra reinversión" sub="Cuánto de lo que ganaste ya está en bodega, cuánto se va a compras y cuánto queda libre">
         <Reinversion r={r} />
-        <p className="mt-3 text-xs text-white/45">Mi ganancia neta = ganancia de lo vendido − parte de socios − impuestos. Disponible = neta − lo que ya te pagaste. Las compras futuras son un número tuyo (se guarda al salir del campo); la bodega es lo que hay hoy a costo.</p>
+        <p className="mt-3 text-xs text-white/45">Mi ganancia neta = ganancia de lo vendido − parte de socios − impuestos (solo sobre lo vendido por TikTok; lo externo no paga). Disponible = neta − lo que ya te pagaste. Las compras futuras son un número tuyo (se guarda al salir del campo); la bodega es lo que hay hoy a costo.</p>
       </Panel>
 
       <Panel titulo="Ventas contra compras por mes" sub="Cuánto metiste a mercancía y cuánto recuperaste cada mes"><VentasVsCompras meses={a.meses} /></Panel>

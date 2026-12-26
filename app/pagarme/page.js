@@ -8,6 +8,7 @@ import { useRefrescar } from "@/lib/useRefrescar";
 import { calcularTrazas, deudaCosto, reasignarPagosYo } from "@/lib/traza";
 import { avanceDe } from "@/lib/avance";
 import BarraAvance, { motivoBloqueo } from "@/components/BarraAvance";
+import { canalesGravados, parteGravada } from "@/lib/impuesto";
 
 const n = (x) => Number(x || 0);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -26,6 +27,7 @@ export default function Pagarme() {
   const [origen, setOrigen] = useState({});
   const [pctBase, setPctBase] = useState(0.5);
   const [imp, setImp] = useState(0.1); // % de la ganancia que se aparta para impuestos
+  const [gravados, setGravados] = useState(new Set(["TikTok"])); // canales que sí pagan impuesto (TikTok sí, externa no)
   const [pcts, setPcts] = useState({});
   const [msg, setMsg] = useState(null);
   const [ocupado, setOcupado] = useState(null);
@@ -35,7 +37,7 @@ export default function Pagarme() {
   async function cargar() {
     const [p, v, g, c, l] = await Promise.all([
       sb.from("v_productos").select("id_producto,id_lote,nombre,categoria,socio,quien_puso_costo,cantidad,vendidas,costo_total,costo_unitario").range(0, 4999),
-      sb.from("ventas").select("id_producto,cantidad,monto_neto,estado").not("id_producto", "is", null).neq("estado", "Reembolso").range(0, 4999),
+      sb.from("ventas").select("id_producto,cantidad,monto_neto,estado,canal").not("id_producto", "is", null).neq("estado", "Reembolso").range(0, 4999),
       sb.from("pagos_socios").select("*").range(0, 4999),
       sb.from("config").select("clave,valor"),
       sb.from("lotes").select("id_lote,nombre").range(0, 4999),
@@ -55,6 +57,7 @@ export default function Pagarme() {
     if (base) setPctBase(n(base.valor));
     const impCfg = cfg.find((x) => x.clave === "porcentaje_impuestos");
     if (impCfg) setImp(n(impCfg.valor));
+    setGravados(canalesGravados(cfg));
     setPcts(Object.fromEntries(cfg.filter((x) => x.clave.startsWith(PREFIJO_PCT)).map((x) => [x.clave.slice(PREFIJO_PCT.length), n(x.valor)])));
     setHora(new Date());
   }
@@ -67,6 +70,10 @@ export default function Pagarme() {
   const { filas, listoTotal, esperando, yaMePague, impuestos, pagosYo } = useMemo(() => {
     const ventasPorProd = {};
     ventas.forEach((v) => { (ventasPorProd[v.id_producto] ||= []).push(v); });
+    // el impuesto solo va sobre lo que se vendió por canales gravados; en un lote mixto se combina
+    const pagVP = {};
+    ventas.filter((v) => v.estado === "Pagado").forEach((v) => { (pagVP[v.id_producto] ||= []).push(v); });
+    const parteP = parteGravada(prods, pagVP, gravados), parteT = parteGravada(prods, ventasPorProd, gravados);
     const pagadas = {};
     ventas.filter((v) => v.estado === "Pagado").forEach((v) => {
       const a = (pagadas[v.id_producto] ||= { q: 0, r: 0 });
@@ -76,7 +83,7 @@ export default function Pagarme() {
     const L = new Map();
     for (const p of prods) {
       const k = p.id_lote || `P|${p.id_producto}`;
-      if (!L.has(k)) L.set(k, { k, idLote: p.id_lote || null, idProd: p.id_producto, nombre: p.id_lote ? (lotes[p.id_lote] || p.id_lote) : p.nombre, socios: new Map(), mi: 0, pagYo: 0, imp: 0, g: 0, prods: [] });
+      if (!L.has(k)) L.set(k, { k, idLote: p.id_lote || null, idProd: p.id_producto, nombre: p.id_lote ? (lotes[p.id_lote] || p.id_lote) : p.nombre, socios: new Map(), mi: 0, pagYo: 0, imp: 0, ie: imp * (parteP[k] ?? parteT[k] ?? 1), g: 0, prods: [] });
       const l = L.get(k);
       l.prods.push(p);
       const extra = p.categoria === "Costo extra";
@@ -89,9 +96,9 @@ export default function Pagarme() {
         const so = l.socios.get(p.socio);
         so.gan += gLiq * pct;
         so.debe += gLiq * pct + (p.quien_puso_costo === "Socio" ? deudaCosto(p, trazas) : 0);
-        l.mi += gLiq * Math.max(1 - pct - imp, 0);
-      } else l.mi += gLiq * (1 - imp);
-      l.imp += gLiq * imp; l.g += gLiq;
+        l.mi += gLiq * Math.max(1 - pct - l.ie, 0);
+      } else l.mi += gLiq * (1 - l.ie);
+      l.imp += gLiq * l.ie; l.g += gLiq;
     }
     const pagosYo = [];
     for (const g of reasignarPagosYo(prods, pagos, trazas)) {
@@ -116,7 +123,7 @@ export default function Pagarme() {
       impuestos: filas.reduce((t, f) => t + f.imp, 0),
       pagosYo: pagosYo.sort((a, b) => String(b.g.id_pago).localeCompare(String(a.g.id_pago))),
     };
-  }, [prods, ventas, pagos, lotes, pctBase, pcts, imp, trazas]);
+  }, [prods, ventas, pagos, lotes, pctBase, pcts, imp, gravados, trazas]);
 
   const listos = filas.filter((f) => f.listo && f.disponible > TOL).sort((a, b) => b.disponible - a.disponible);
   const enEspera = filas.filter((f) => !f.listo && f.disponible > TOL).sort((a, b) => b.disponible - a.disponible);
@@ -146,9 +153,9 @@ export default function Pagarme() {
 
   const pc = (x) => `${Math.round(x * 10000) / 100}%`;
   const con = (f) => {
-    const yoP = f.g > 0.5 ? f.mi / f.g : Math.max(1 - (f.socios.size === 1 ? [...f.socios.values()][0].pct : 0) - imp, 0);
+    const yoP = f.g > 0.5 ? f.mi / f.g : Math.max(1 - (f.socios.size === 1 ? [...f.socios.values()][0].pct : 0) - f.ie, 0);
     const socios = [...f.socios.values()].map((s) => `${s.socio} ${pc(s.pct)} ${mxn(s.gan)}`).join(" · ");
-    return `${socios ? socios + " · " : "Solo mío · "}yo ${pc(yoP)} ${mxn(f.mi)} · impuestos ${pc(imp)} ${mxn(f.imp)}`;
+    return `${socios ? socios + " · " : "Solo mío · "}yo ${pc(yoP)} ${mxn(f.mi)} · impuestos ${pc(f.ie)} ${mxn(f.imp)}`;
   };
 
   return (
@@ -170,7 +177,7 @@ export default function Pagarme() {
           <span>Ya me pagué {mxn(yaMePague)}</span>
           <span>Aún no (faltan socios) {mxn(esperando)}</span>
         </div>
-        <div className="mt-1 text-xs text-sky-300">Aparta para impuestos ({Math.round(imp * 10000) / 100}% de la ganancia liquidada): {mxn(impuestos)}</div>
+        <div className="mt-1 text-xs text-sky-300">Aparta para impuestos ({Math.round(imp * 10000) / 100}% solo de lo vendido por {[...gravados].join(" y ") || "ningún canal"}; lo externo no paga): {mxn(impuestos)}</div>
       </div>
 
       {pagosYo.length > 0 && (

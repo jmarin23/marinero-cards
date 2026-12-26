@@ -6,6 +6,9 @@ import { useRefrescar } from "@/lib/useRefrescar";
 import FotoLote from "@/components/FotoLote";
 import PagoLote from "@/components/PagoLote";
 import { desgloseLote } from "@/lib/traza";
+import { PREFIJO_PCT } from "@/lib/socios";
+import { canalesGravados, parteGravada } from "@/lib/impuesto";
+import RepartoPct from "@/components/RepartoPct";
 
 const n = (x) => Number(x || 0);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -31,13 +34,18 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
   const [aviso, setAviso] = useState("");
 
   const cargar = async () => {
-    const [p, l, lc, po] = await Promise.all([
-      sb.from("v_productos").select("id_producto,id_lote,categoria,cantidad,inventario,vendidas,costo_total,costo_inventario,costo_unitario,reventa,venta_total").range(0, 4999),
+    const [p, l, lc, po, vt, cf] = await Promise.all([
+      sb.from("v_productos").select("id_producto,id_lote,categoria,socio,cantidad,inventario,vendidas,costo_total,costo_inventario,costo_unitario,reventa,venta_total").range(0, 4999),
       sb.from("v_lotes").select("id_lote,nombre,fecha,venta").order("id_lote", { ascending: false }).range(0, 4999),
       sb.from("lotes").select("id_lote,compra").range(0, 4999), // si aún no existe la columna se ignora
       sb.from("productos").select("id_producto,precio_origen").range(0, 4999),
+      sb.from("ventas").select("id_producto,canal,monto_neto,estado").not("id_producto", "is", null).neq("estado", "Reembolso").range(0, 4999), // para saber qué parte de cada lote se vendió por TikTok y qué parte por fuera
+      sb.from("config").select("clave,valor"),
     ]);
+    const ventasPor = {};
+    (vt.data || []).forEach((v) => { (ventasPor[v.id_producto] ||= []).push(v); });
     setDatos({
+      cfg: cf.data || [], ventasPor,
       prods: p.data || [], lotes: l.data || [],
       compras: lc.error ? {} : Object.fromEntries((lc.data || []).filter((x) => x.compra).map((x) => [x.id_lote, x.compra])),
       origen: po.error ? {} : Object.fromEntries((po.data || []).filter((x) => x.precio_origen != null).map((x) => [x.id_producto, Number(x.precio_origen)])),
@@ -45,6 +53,23 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
   };
   useEffect(() => { cargar(); }, [sb]);
   useRefrescar(() => { if (!editando) cargar(); });
+
+  // porcentajes del reparto de la ganancia del lote: socio, yo e impuestos (el impuesto solo va sobre lo vendido por TikTok)
+  const repartoDe = (ps, idLote) => {
+    const cfg = datos.cfg || [], val = (k) => cfg.find((c) => c.clave === k)?.valor;
+    const imp = val("porcentaje_impuestos") != null ? n(val("porcentaje_impuestos")) : 0.1;
+    const base = val("porcentaje_socio") != null ? n(val("porcentaje_socio")) : 0.5;
+    const gravados = canalesGravados(cfg);
+    const reales = ps.filter((p) => p.categoria !== "Costo extra");
+    const esSocio = (x) => x && !["Yo", "—", ""].includes(x);
+    const nombres = [...new Set(reales.map((p) => p.socio).filter(esSocio))];
+    const socios = nombres.map((nombre) => ({ nombre, pct: val(PREFIJO_PCT + nombre) != null ? n(val(PREFIJO_PCT + nombre)) : base }));
+    const share = parteGravada(ps, datos.ventasPor || {}, gravados)[idLote] ?? 1;
+    const ef = imp * share;
+    const hayVentas = ps.some((p) => (datos.ventasPor?.[p.id_producto] || []).length > 0);
+    const yo = socios.length === 0 ? 1 - ef : socios.length === 1 && reales.every((p) => esSocio(p.socio)) ? Math.max(1 - socios[0].pct - ef, 0) : null;
+    return { socios, imp, share, hayVentas, yo, canales: [...gravados].join(" y ") || "ningún canal" };
+  };
 
   const filas = useMemo(() => {
     if (!datos) return [];
@@ -63,6 +88,7 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
         costoLote, vendido, costoDisp: reales.reduce((t, p) => t + n(p.costo_inventario), 0),
         reventaDisp, sinPrecio, ganEstimada: vendido + reventaDisp - costoLote,
         desg: desgloseLote(ps, datos.compras?.[l.id_lote], datos.origen || {}),
+        rep: repartoDe(ps, l.id_lote),
       };
     });
   }, [datos]);
@@ -241,6 +267,10 @@ export default function ResumenLotes({ onVerLote, soloLote, onBorrado, onCambio 
               <Dato l="Cruce USA–México (lo pagas tú)" v={montoCruce(x.desg)} />
               {x.desg.direccion && <Dato l="Enviado a" v={x.desg.direccion} />}
               {x.desg.tarjeta && <Dato l="Pagado con" v={x.desg.tarjeta} />}
+            </div>
+            <div className="border-t border-white/10 pt-2">
+              <div className="mb-1 text-[0.6875rem] uppercase tracking-wide text-white/50">Cómo se reparte la ganancia</div>
+              <RepartoPct socios={x.rep.socios} imp={x.rep.imp} share={x.rep.share} hayVentas={x.rep.hayVentas} yo={x.rep.yo} canales={x.rep.canales} />
             </div>
             {x.sinPrecio > 0 && <div className="text-xs text-amber-300/80">{x.sinPrecio} producto{x.sinPrecio === 1 ? "" : "s"} sin precio de reventa (se cuenta a costo)</div>}
           </a>

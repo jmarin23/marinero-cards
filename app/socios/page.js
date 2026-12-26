@@ -8,6 +8,8 @@ import { useRefrescar } from "@/lib/useRefrescar";
 import { calcularTrazas, deudaCosto, reasignarPagosYo } from "@/lib/traza";
 import { avancePorLote } from "@/lib/avance";
 import BarraAvance, { Candado, motivoBloqueo } from "@/components/BarraAvance";
+import RepartoPct from "@/components/RepartoPct";
+import { PREFIJO_IMP, CANALES_IMP, canalesGravados, parteGravada } from "@/lib/impuesto";
 
 const n = (x) => Number(x || 0);
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -24,6 +26,7 @@ export default function Socios() {
   const [ventasPor, setVentasPor] = useState({}); // ventas de cada producto, para el desglose
   const [pctBase, setPctBase] = useState(0.5); // % por defecto
   const [imp, setImp] = useState(0.1); // % de la ganancia que se aparta para impuestos
+  const [gravados, setGravados] = useState(new Set(["TikTok"])); // canales de venta que sí pagan impuesto
   const [pcts, setPcts] = useState({}); // % propio por socio
   const [registrados, setRegistrados] = useState([]); // socios agregados a mano
   const [nuevo, setNuevo] = useState(null); // formulario "Agregar socio"
@@ -42,7 +45,7 @@ export default function Socios() {
       sb.from("pagos_socios").select("*").range(0, 4999),
       sb.from("config").select("clave,valor"),
       sb.from("lotes").select("id_lote,nombre").range(0, 4999),
-      sb.from("ventas").select("id_venta,id_producto,fecha,cantidad,monto_neto,estado").not("id_producto", "is", null).neq("estado", "Reembolso").order("fecha", { ascending: true }).range(0, 4999),
+      sb.from("ventas").select("id_venta,id_producto,fecha,cantidad,monto_neto,estado,canal").not("id_producto", "is", null).neq("estado", "Reembolso").order("fecha", { ascending: true }).range(0, 4999),
     ]);
     // desglose del costo: si aún no corren compra_editable.sql estas columnas no existen y se ignora
     const [lc, pc] = await Promise.all([
@@ -63,6 +66,7 @@ export default function Socios() {
     if (base) setPctBase(n(base.valor));
     const impCfg = filasCfg.find((x) => x.clave === "porcentaje_impuestos");
     if (impCfg) setImp(n(impCfg.valor));
+    setGravados(canalesGravados(filasCfg));
     const propios = filasCfg.filter((x) => x.clave.startsWith(PREFIJO_PCT));
     setPcts(Object.fromEntries(propios.map((x) => [x.clave.slice(PREFIJO_PCT.length), n(x.valor)])));
     setRegistrados(propios.map((x) => x.clave.slice(PREFIJO_PCT.length)));
@@ -72,7 +76,12 @@ export default function Socios() {
   useRefrescar(cargar);
 
   const esSocio = (s) => s && !["Yo", "—", ""].includes(s);
-  const miPct = (pctSocio) => Math.max(1 - (pctSocio || 0) - imp, 0); // lo que me queda: 100% − socio − impuestos
+  // El impuesto solo va sobre las ventas de canales gravados (TikTok sí, externa no); en un lote mixto el % se combina.
+  const kP = (p) => p.id_lote || `P|${p.id_producto}`;
+  const kU = (u) => u.lote || `P|${u.idProducto}`;
+  const partes = useMemo(() => parteGravada(prods, ventasPor, gravados), [prods, ventasPor, gravados]);
+  const impEf = (k) => imp * (partes[k] ?? 1); // % de impuestos que de verdad le toca a ese lote
+  const miPct = (pctSocio, k) => Math.max(1 - (pctSocio || 0) - impEf(k), 0); // lo que me queda: 100% − socio − impuestos
   const pctDe = (s) => (pcts[s] !== undefined ? pcts[s] : pctBase);
 
   const trazas = useMemo(() => calcularTrazas(prods, compras, origen), [prods, compras, origen]);
@@ -145,9 +154,10 @@ export default function Socios() {
   // ---- Yo: lo que les debo a los socios y lo que me queda de ganancia ----
   const yo = useMemo(() => {
     let gTotal = 0, gConSocio = 0, partesSocios = 0, gMia = 0;
+    let impTotal = 0;
     for (const p of prods) {
       const g = n(p.ganancia_real);
-      gTotal += g;
+      gTotal += g; impTotal += g * impEf(kP(p));
       if (esSocio(p.socio)) { gConSocio += g; partesSocios += g * pctDe(p.socio); } else gMia += g;
     }
     // mi ganancia por lote: 100% si es mío, (1 − %) si hay socio
@@ -155,7 +165,7 @@ export default function Socios() {
     for (const p of prods) {
       const k = p.id_lote || `P|${p.id_producto}`;
       if (!L.has(k)) L.set(k, { k, nombre: p.id_lote ? (lotes[p.id_lote] || p.id_lote) : p.nombre, idLote: p.id_lote || null, idProd: p.id_producto, socios: new Set(), g: 0, mia: 0, vend: 0, puse: 0, puseVend: 0, puseInv: 0, pagCosto: 0, pagGan: 0, pagos: [], productos: [], imp: 0, pcts: [], porSocio: new Map() });
-      const l = L.get(k), g = n(p.ganancia_real), mia = g * miPct(esSocio(p.socio) ? pctDe(p.socio) : 0), imps = g * imp;
+      const l = L.get(k), g = n(p.ganancia_real), mia = g * miPct(esSocio(p.socio) ? pctDe(p.socio) : 0, k), imps = g * impEf(k);
       l.g += g; l.mia += mia; l.imp += imps; if (esSocio(p.socio)) { l.pcts.push(pctDe(p.socio)); const ps = l.porSocio.get(p.socio) || { pct: pctDe(p.socio), g: 0 }; ps.g += g; l.porSocio.set(p.socio, ps); } l.vend += n(p.vendidas); l.productos.push({ ...p, mia });
       if (p.quien_puso_costo !== "Socio") { l.puse += n(p.costo_total); l.puseInv += n(p.costo_inventario); l.puseVend += n(p.costo_total) - n(p.costo_inventario); }
       if (esSocio(p.socio)) l.socios.add(`${p.socio} ${Math.round(pctDe(p.socio) * 100)}%`);
@@ -178,10 +188,10 @@ export default function Socios() {
     const pagado = resumen.reduce((t, s) => t + s.pagado, 0);
     const deboA = resumen.filter((s) => s.debo > TOL);
     return {
-      gTotal, gConSocio, gMia, partesSocios, miParte: gConSocio - partesSocios, miGanancia: gTotal * (1 - imp) - partesSocios,
+      gTotal, gConSocio, gMia, partesSocios, miParte: gConSocio - partesSocios, miGanancia: gTotal - impTotal - partesSocios, impTotal,
       lotesYo, sinVentas, totYo, puse, puseInv, corresponde, pagado, deboA, porPagar: deboA.reduce((t, s) => t + s.debo, 0),
     };
-  }, [prods, pagosEf, pcts, pctBase, imp, resumen, lotes]);
+  }, [prods, pagosEf, pcts, pctBase, imp, partes, resumen, lotes]);
 
   const nombres = ["Todos", "Yo", ...resumen.map((s) => s.socio)];
 
@@ -285,8 +295,8 @@ export default function Socios() {
   // "Monas 45% $2,176 · yo 45% $2,176 · impuestos 10% $484" (si el lote mezcla socios, mi % es el efectivo del lote)
   const repartoTxt = (l) => {
     const socios = [...l.porSocio.entries()].map(([nom, x]) => `${nom} ${pctTxt(x.pct)} ${mxn(x.g * x.pct)}`).join(" · ");
-    const yoP = l.g > 0.5 ? l.mia / l.g : miPct(l.pcts.length && new Set(l.pcts).size === 1 ? l.pcts[0] : 0);
-    return `${socios ? socios + " · " : ""}yo ${pctTxt(yoP)} ${mxn(l.mia)} · impuestos ${pctTxt(imp)} ${mxn(l.imp)}`;
+    const yoP = l.g > 0.5 ? l.mia / l.g : miPct(l.pcts.length && new Set(l.pcts).size === 1 ? l.pcts[0] : 0, l.k);
+    return `${socios ? socios + " · " : ""}yo ${pctTxt(yoP)} ${mxn(l.mia)} · impuestos ${pctTxt(impEf(l.k))} ${mxn(l.imp)}`;
   };
   const trazaTxt = (id, socio = false) => {
     const t = trazas[id];
@@ -409,8 +419,8 @@ export default function Socios() {
         <div className="space-y-0.5">
           <div className="text-white/50">Reparto de la ganancia del lote</div>
           <div className="flex justify-between font-semibold"><span>Le toca a {u.socio} ({pctTxt(u.pct)})</span><span>{mxn(debe)}</span></div>
-          <div className="flex justify-between text-white/60"><span>Yo ({pctTxt(miPct(u.pct))})</span><span>{mxn(gTotal * miPct(u.pct))}</span></div>
-          <div className="flex justify-between text-white/60"><span>Impuestos ({pctTxt(imp)})</span><span>{mxn(gTotal * imp)}</span></div>
+          <div className="flex justify-between text-white/60"><span>Yo ({pctTxt(miPct(u.pct, kU(u)))})</span><span>{mxn(gTotal * miPct(u.pct, kU(u)))}</span></div>
+          <div className="flex justify-between text-white/60"><span>Impuestos ({pctTxt(impEf(kU(u)))})</span><span>{mxn(gTotal * impEf(kU(u)))}</span></div>
         </div>
       </div>
     );
@@ -439,7 +449,7 @@ export default function Socios() {
             {ok ? "✔ al corriente" : lleva ? `Falta ${mxn(falta)}` : sinVentas ? "Sin ventas capturadas aún" : `Pagado de más ${mxn(-falta)}`}
           </span>
         </div>
-        {tipo !== "Costo" && <div className="mt-1 text-xs text-white/50">Reparto de la ganancia ({mxn(gTot)}): {u.socio} {pctTxt(u.pct)} {mxn(debe)} · yo {pctTxt(miPct(u.pct))} {mxn(gTot * miPct(u.pct))} · impuestos {pctTxt(imp)} {mxn(gTot * imp)}</div>}
+        {tipo !== "Costo" && <div className="mt-1 text-xs text-white/50">Reparto de la ganancia ({mxn(gTot)}): {u.socio} {pctTxt(u.pct)} {mxn(debe)} · yo {pctTxt(miPct(u.pct, kU(u)))} {mxn(gTot * miPct(u.pct, kU(u)))} · impuestos {pctTxt(impEf(kU(u)))} {mxn(gTot * impEf(kU(u)))}</div>}
         <div className="mt-1 text-xs text-white/50">Corresponde {mxn(debe)} · pagado {mxn(pagado)}</div>
         <details className="mt-1 text-xs">
           <summary className="cursor-pointer text-amber-300/80">Ver de dónde sale</summary>
@@ -544,6 +554,7 @@ export default function Socios() {
                 {chipPct(u.productos)}
               </div>
               <BarraAvance a={avDe(u)} />
+              <RepartoPct socios={[{ nombre: u.socio, pct: u.pct }]} imp={imp} share={partes[kU(u)] ?? 1} hayVentas={(avDe(u)?.ventas || 0) > 0} yo={miPct(u.pct, kU(u))} canales={[...gravados].join(" y ") || "ningún canal"} />
               {verCosto && linea({ u, tipo: "Costo", debe: u.debeCosto, pagado: u.pagCosto, falta: l.falCosto })}
               {verGan && linea({ u, tipo: "Ganancia", debe: u.parte, pagado: u.pagGan, falta: l.falGan })}
               {!verCosto && !verGan && <p className="text-xs text-white/40">{sinV ? "Sin ventas aún. El costo lo pagaste tú, no hay nada que regresar." : "Nada pendiente."}</p>}
@@ -573,6 +584,8 @@ export default function Socios() {
                     {chipPct(l.productos)}
                   </div>
                   <BarraAvance a={avances[l.idLote || `P|${l.idProd}`]} />
+                  <RepartoPct socios={[...l.porSocio.entries()].map(([nombre, x]) => ({ nombre, pct: x.pct }))} imp={imp} share={partes[l.k] ?? 1} hayVentas={(avances[l.idLote || `P|${l.idProd}`]?.ventas || 0) > 0}
+                    yo={l.porSocio.size === 0 ? miPct(0, l.k) : l.porSocio.size === 1 && l.productos.every((p) => esSocio(p.socio)) ? miPct([...l.porSocio.values()][0].pct, l.k) : null} canales={[...gravados].join(" y ") || "ningún canal"} />
                   {tieneInv && (verPagado || sinV || falInv > TOL) && lineaYo({ u, l, tipo: "Costo", debe: l.puse, pagado: l.pagCosto, falta: falInv })}
                   {tieneGan && (verPagado || sinV || falGan > TOL) && lineaYo({ u, l, tipo: "Ganancia", debe: l.mia, pagado: l.pagGan, falta: falGan })}
                 </div>
@@ -626,14 +639,29 @@ export default function Socios() {
         </span>
       </label>
 
-      <label className="card flex items-center justify-between text-sm text-white/70">
-        Impuestos: % de la ganancia que se aparta
-        <span className="flex items-center gap-1">
-          <input className="input !w-20 text-right" type="number" min="0" max="100" step="any" value={Math.round(imp * 10000) / 100}
-            onChange={(e) => setImp(Number(e.target.value) / 100)}
-            onBlur={async (e) => { await sb.from("config").upsert({ clave: "porcentaje_impuestos", valor: Number(e.target.value) / 100 }); cargar(); }} />%
-        </span>
-      </label>
+      <div className="card space-y-2 text-sm text-white/70">
+        <label className="flex items-center justify-between">
+          Impuestos: % de la ganancia que se aparta
+          <span className="flex items-center gap-1">
+            <input className="input !w-20 text-right" type="number" min="0" max="100" step="any" value={Math.round(imp * 10000) / 100}
+              onChange={(e) => setImp(Number(e.target.value) / 100)}
+              onBlur={async (e) => { await sb.from("config").upsert({ clave: "porcentaje_impuestos", valor: Number(e.target.value) / 100 }); cargar(); }} />%
+          </span>
+        </label>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+          <span className="text-white/50">Solo se aparta de las ventas de:</span>
+          {CANALES_IMP.map((c) => (
+            <label key={c} className="flex items-center gap-1.5">
+              <input type="checkbox" checked={gravados.has(c)}
+                onChange={async (e) => { await sb.from("config").upsert({ clave: PREFIJO_IMP + c, valor: e.target.checked ? 1 : 0 }); cargar(); }} />{c}
+            </label>
+          ))}
+        </div>
+        <p className="text-xs text-white/45">
+          Resumen: socio {pctTxt(pctBase)} por defecto{Object.keys(pcts).length ? ` (${Object.entries(pcts).map(([nom, v]) => `${nom} ${pctTxt(v)}`).join(", ")})` : ""} · yo lo que queda · impuestos {pctTxt(imp)} solo en ventas de {[...gravados].join(" y ") || "ningún canal"}, el resto de canales paga 0%.
+          En un lote con ventas de varios canales el impuesto se combina: {pctTxt(imp)} × la parte de las ventas que viene de esos canales.
+        </p>
+      </div>
 
       {avisos.length > 0 && (
         <details className="card border-amber-500/40">
@@ -712,7 +740,7 @@ export default function Socios() {
                 <span><b>{mxn(yo.totYo.gan)}</b> <span className="text-xs text-white/50">· me pagué {mxn(yo.totYo.pagGan)} · falta </span><b className="text-amber-400">{mxn(yo.totYo.gan - yo.totYo.pagGan)}</b></span>
               </div>
               <div className="flex items-baseline justify-between">
-                <span className="text-white/70">Impuestos a apartar ({pctTxt(imp)} de la ganancia)</span>
+                <span className="text-white/70">Impuestos a apartar ({pctTxt(imp)} solo de ventas {[...gravados].join(" y ") || "—"})</span>
                 <b className="text-sky-300">{mxn(yo.totYo.imp)}</b>
               </div>
               <div className="flex items-baseline justify-between">
